@@ -360,7 +360,7 @@ function renderModal(): string {
     return `<div class="modal-backdrop"><section class="modal draft-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <h2 id="modal-title">기안 작성</h2>
       <div class="modal-content">
-        <p class="draft-hint">고른 값으로 그룹웨어 양식을 미리 채워 엽니다. 상신(신청완료)은 그룹웨어 창에서 직접 누르세요.</p>
+        <p class="draft-hint">고른 값으로 그룹웨어 양식을 미리 채웁니다. 연차·반차는 입력값을 확인한 뒤 신청완료와 결재상신까지 자동으로 누르고, 뜨는 결재 작성 창에서 상신만 직접 누르면 됩니다. 동아리 활동 내역서는 상신(결재상신 포함)을 그룹웨어 창에서 직접 누르세요.</p>
         <div class="draft-choices">
           <button class="draft-choice" id="draft-choose-leave" type="button"><strong>연차·반차</strong><span>연차휴가신청서</span></button>
           <button class="draft-choice" id="draft-choose-club" type="button"><strong>동아리 활동 내역서</strong><span>카드 내역·용도·내용 자동 입력</span></button>
@@ -386,6 +386,7 @@ function renderModal(): string {
           ${half ? "" : `<label>종료일<input id="leave-to" type="date" value="${escapeHtml(leaveForm.to)}" /></label>`}
         </div>
         <label>사유 (선택)<input id="leave-reason" type="text" value="${escapeHtml(leaveForm.reason)}" placeholder="비고(사유)에 들어갑니다" /></label>
+        <p class="draft-hint">휴가구분·휴가기간·비고(사유)를 채운 값과 화면에 반영된 값이 맞는지 확인한 뒤 신청완료를 자동으로 누릅니다(이 순간 그룹웨어에 연차 신청이 생성됩니다). 이어서 뜨는 결재상신 화면도 자동으로 누르고, 새로 열리는 결재 작성 창에서 내용을 확인하고 상신만 직접 누르세요.</p>
       </div>
       <div class="modal-actions"><button class="secondary" id="draft-back" type="button">뒤로</button><button class="primary" id="leave-open" type="button">양식 열기</button></div>
     </section></div>`;
@@ -814,7 +815,7 @@ async function pickReceipts(): Promise<void> {
 function draftDoneText(): string {
   return draftKind === "club"
     ? "그룹웨어 창에서 내용을 확인한 뒤 상신하세요. 카드 영수증 이미지는 카드 내역 확인 시 그룹웨어가 붙입니다. 첨부 목록을 확인하세요. 활동 사진은 복사한 문구로 본문에 링크를 붙여 넣으세요."
-    : "그룹웨어 창에서 내용을 확인한 뒤 신청완료를 직접 누르세요.";
+    : "결재 작성 창에서 내용을 확인하고 상신하세요.";
 }
 
 async function pollDraftStatus(): Promise<void> {

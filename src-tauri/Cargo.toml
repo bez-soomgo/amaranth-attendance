@@ -33,6 +33,13 @@ reqwest = { version = "0.13.5", features = ["json"] }
 tokio = { version = "1.54.1", features = ["sync", "time"] }
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
 
+# 기안 창 팝업에 새 WKUserContentController 를 붙일 때 씁니다(draft.rs `with_opener`).
+# 버전은 tauri·wry 가 쓰는 것과 같게 둡니다.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebViewConfiguration", "WKUserContentController"] }
+
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

@@ -2,8 +2,11 @@
 //!
 //! 앱은 보이는 그룹웨어 창(`draft`)을 양식 주소로 새로 열고, 페이지가 다 불러와지면 채우기 스크립트를
 //! `eval` 로 넣습니다. 스크립트는 진행 상황을 페이지 전역 `window.__amaranthDraftStatus` 에만 적고,
-//! Rust 감시 작업이 이 값을 읽어 앱 화면에 알립니다. 상신·결재상신·신청완료·임시저장·저장·삭제는
-//! 누르지 않으며, 사용자가 창에서 확인한 뒤 직접 누릅니다.
+//! Rust 감시 작업이 이 값을 읽어 앱 화면에 알립니다.
+//!
+//! 연차휴가신청서는 입력값을 확인한 뒤 신청완료·결재상신까지 자동으로 누르고, 결재 작성 창(새 창)의
+//! 최종 상신만 사용자가 직접 누릅니다. 동아리 활동 내역서는 상신·결재상신·임시저장·저장·삭제를 누르지
+//! 않으며, 사용자가 창에서 확인한 뒤 직접 누릅니다.
 //!
 //! 세션은 웹뷰 쿠키에 맡깁니다. 세션이 없어 로그인 화면으로 가면, 저장된 자격 증명이 있으면 기존
 //! 자동 로그인 스크립트를 넣고, 없으면 사용자가 창에서 로그인하기를 기다린 뒤 양식을 다시 엽니다.
@@ -54,6 +57,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// 동아리 지출내역 용도 코드(이 양식에 연결된 유일한 용도).
 const CLUB_CASH_TYPE_CODE: &str = "2204";
 const CLUB_CASH_TYPE_NAME: &str = "복리후생비_동아리";
+
+/// 페이지가 다시 불러와질 때마다(전체 새로고침) 그때그때 채우기 스크립트를 새로 만듭니다.
+/// 인자는 `already_submitted`(연차 신청완료를 이미 눌렀는지)입니다.
+type ScriptBuilder = Box<dyn Fn(bool) -> String + Send + Sync>;
 
 /// 기안 작성 화면에서 기억해 두는 값입니다. 비밀번호 같은 비밀 값은 넣지 않습니다.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -254,6 +261,9 @@ static STATUS: Mutex<DraftStatus> = Mutex::new(DraftStatus {
 /// 기안 창을 새로 열 때마다 늘어납니다. 이전 창의 감시 작업이 새 상태를 덮어쓰지 않게 합니다.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static POPUP_COUNTER: AtomicU64 = AtomicU64::new(0);
+/// 지금 창(세대)에서 연차 신청완료를 이미 눌렀는지. 기안 창을 새로 열 때마다 `false` 로 되돌립니다.
+/// 페이지가 다시 불러와져도(전체 새로고침) 이 값을 보고 신청완료를 다시 누르지 않습니다.
+static LEAVE_SUBMITTED: AtomicBool = AtomicBool::new(false);
 
 fn set_status(id: u64, state: &str, step: &str, message: &str) {
     if GENERATION.load(Ordering::SeqCst) != id {
@@ -309,23 +319,48 @@ fn fill_script(params: &serde_json::Value, body: &str) -> String {
     format!("(function() {{\n  var params = {params};\n{PAGE_HELPERS_JS}\n{DRAFT_COMMON_JS}\n{body}\n}})();")
 }
 
-pub fn leave_script(request: &LeaveRequest) -> Result<String, GroupwareError> {
-    let from = parse_date(&request.from, "시작일")?;
-    let to = if request.kind == LeaveKind::Annual {
-        parse_date(&request.to, "종료일")?
-    } else {
-        from
-    };
-    if to < from {
-        return Err(failed("종료일이 시작일보다 빠릅니다"));
+/// 검증을 마친 연차 신청 값입니다. 신청완료 뒤 페이지가 다시 불러와져도 다시 검증하지 않고
+/// 같은 값으로 스크립트를 새로 만들 수 있도록 따로 둡니다.
+struct LeaveParts {
+    kind: LeaveKind,
+    from: NaiveDate,
+    to: NaiveDate,
+    reason: String,
+}
+
+impl LeaveParts {
+    fn parse(request: &LeaveRequest) -> Result<Self, GroupwareError> {
+        let from = parse_date(&request.from, "시작일")?;
+        let to = if request.kind == LeaveKind::Annual {
+            parse_date(&request.to, "종료일")?
+        } else {
+            from
+        };
+        if to < from {
+            return Err(failed("종료일이 시작일보다 빠릅니다"));
+        }
+        Ok(Self { kind: request.kind, from, to, reason: request.reason.trim().to_owned() })
     }
+}
+
+/// 연차휴가신청서 채우기 스크립트를 만듭니다. `already_submitted` 가 true 면(페이지가 다시 불러와진
+/// 경우) 채우기·신청완료를 다시 하지 않고 결재상신 화면만 찾아 누릅니다.
+fn leave_script_with(parts: &LeaveParts, already_submitted: bool) -> String {
     let params = serde_json::json!({
-        "kind": request.kind.label(),
-        "from": compact(from),
-        "to": compact(to),
-        "reason": request.reason.trim(),
+        "kind": parts.kind.label(),
+        "from": compact(parts.from),
+        "to": compact(parts.to),
+        "reason": parts.reason,
+        "alreadySubmitted": already_submitted,
     });
-    Ok(fill_script(&params, LEAVE_JS))
+    fill_script(&params, LEAVE_JS)
+}
+
+/// 테스트에서 쓰는 편의 함수입니다(처음 여는 스크립트, `already_submitted: false`).
+/// 실제 창 열기는 `open_leave` 가 `LeaveParts::parse` + `leave_script_with` 을 직접 씁니다.
+#[allow(dead_code)]
+pub fn leave_script(request: &LeaveRequest) -> Result<String, GroupwareError> {
+    Ok(leave_script_with(&LeaveParts::parse(request)?, false))
 }
 
 pub fn club_title(club_name: &str, month: u32) -> String {
@@ -361,13 +396,15 @@ pub fn club_script(request: &ClubRequest) -> Result<String, GroupwareError> {
     Ok(fill_script(&params, CLUB_JS))
 }
 
-/// 연차휴가신청서를 채워 엽니다. 사유는 다음에 쓰도록 기억해 둡니다.
+/// 연차휴가신청서를 채워 엽니다. 입력값을 확인한 뒤 신청완료·결재상신까지 자동으로 누릅니다.
+/// 사유는 다음에 쓰도록 기억해 둡니다.
 pub async fn open_leave(app: &AppHandle, request: LeaveRequest) -> Result<(), GroupwareError> {
-    let script = leave_script(&request)?;
+    let parts = LeaveParts::parse(&request)?;
     let mut settings = load_settings(app)?;
-    settings.leave_reason = request.reason.trim().to_owned();
+    settings.leave_reason = parts.reason.clone();
     save_settings(app, &settings)?;
-    open_draft_window(app, LEAVE_PATH, script, Vec::new()).await
+    let script_fn: ScriptBuilder = Box::new(move |already_submitted| leave_script_with(&parts, already_submitted));
+    open_draft_window(app, LEAVE_PATH, script_fn, Vec::new()).await
 }
 
 /// 동아리 활동 내역서를 채워 엽니다. 동아리명·카드 이름·참석자·1인당 금액은 기억해 둡니다.
@@ -385,7 +422,9 @@ pub async fn open_club(app: &AppHandle, request: ClubRequest) -> Result<(), Grou
         .collect();
     settings.per_person = request.per_person;
     save_settings(app, &settings)?;
-    open_draft_window(app, CLUB_PATH, script, receipts).await
+    // 동아리 기안은 신청완료 여부와 무관하게 항상 같은 스크립트를 씁니다.
+    let script_fn: ScriptBuilder = Box::new(move |_already_submitted| script.clone());
+    open_draft_window(app, CLUB_PATH, script_fn, receipts).await
 }
 
 fn groupware_host() -> Option<String> {
@@ -396,9 +435,47 @@ fn is_groupware(url: &Url) -> bool {
     url.host_str().is_some() && url.host_str().map(str::to_owned) == groupware_host()
 }
 
+/// 팝업 창이 여는 쪽 크기·위치와 웹뷰 설정을 이어받게 합니다.
+///
+/// macOS 에서 WebKit 이 넘겨주는 설정은 여는 쪽 웹뷰와 `WKUserContentController` 를 함께 씁니다.
+/// 이 설정을 그대로 쓰면(`window_features`) wry 가 같은 컨트롤러에 `ipc` 메시지 핸들러를 한 번 더 붙이다
+/// NSInvalidArgumentException 이 나고, 릴리스 빌드(`panic = "abort"`)에서는 앱이 그대로 종료됩니다.
+/// 그래서 설정을 복사하고 컨트롤러만 새로 붙입니다. 쿠키 저장소·프로세스 풀·여는 쪽 연결(`window.opener`)은
+/// 복사한 설정에 그대로 남습니다.
+#[cfg(target_os = "macos")]
+fn with_opener<'a>(
+    builder: WebviewWindowBuilder<'a, Wry, AppHandle>,
+    features: NewWindowFeatures,
+) -> Option<WebviewWindowBuilder<'a, Wry, AppHandle>> {
+    use objc2_foundation::NSCopying;
+    let mtm = objc2::MainThreadMarker::new()?;
+    let mut builder = builder;
+    if let Some(position) = features.position() {
+        builder = builder.position(position.x, position.y);
+    }
+    if let Some(size) = features.size() {
+        builder = builder.inner_size(size.width, size.height);
+    }
+    let configuration = features.opener().target_configuration.copy();
+    // SAFETY: 메인 스레드(`mtm`)에서 아직 웹뷰에 붙지 않은 설정 복사본만 바꿉니다.
+    unsafe {
+        configuration
+            .setUserContentController(&objc2_web_kit::WKUserContentController::new(mtm));
+    }
+    Some(builder.with_webview_configuration(configuration))
+}
+
+/// Windows 에서는 `window_features` 가 여는 쪽 웹뷰 환경을 이어받게 합니다.
+#[cfg(not(target_os = "macos"))]
+fn with_opener<'a>(
+    builder: WebviewWindowBuilder<'a, Wry, AppHandle>,
+    features: NewWindowFeatures,
+) -> Option<WebviewWindowBuilder<'a, Wry, AppHandle>> {
+    Some(builder.window_features(features))
+}
+
 /// 기안 창이나 그 팝업에서 `window.open` 을 부르면, 그룹웨어 주소일 때만 같은 쿠키 저장소를 쓰는
-/// 새 Tauri 창으로 엽니다(`window_features` 가 macOS 에서는 여는 쪽 웹뷰 설정을, Windows 에서는 같은
-/// 환경을 이어받게 합니다). 그 밖의 주소는 열지 않습니다.
+/// 새 Tauri 창으로 엽니다(`with_opener`). 그 밖의 주소는 열지 않습니다.
 fn open_popup(app: &AppHandle, url: Url, features: NewWindowFeatures) -> NewWindowResponse<Wry> {
     if !(is_groupware(&url) || url.as_str() == "about:blank") {
         return NewWindowResponse::Deny;
@@ -410,8 +487,11 @@ fn open_popup(app: &AppHandle, url: Url, features: NewWindowFeatures) -> NewWind
     let handle = app.clone();
     let attach_app = app.clone();
     let attached = Arc::new(AtomicBool::new(false));
-    let built = WebviewWindowBuilder::new(app, label, WebviewUrl::External(blank))
-        .window_features(features)
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(blank));
+    let Some(builder) = with_opener(builder, features) else {
+        return NewWindowResponse::Deny;
+    };
+    let built = builder
         .title("그룹웨어")
         .on_document_title_changed(|window, title| {
             let _ = window.set_title(&title);
@@ -462,10 +542,11 @@ async fn close_previous(app: &AppHandle) {
 async fn open_draft_window(
     app: &AppHandle,
     path: &str,
-    script: String,
+    script_fn: ScriptBuilder,
     receipts: Vec<ReceiptFile>,
 ) -> Result<(), GroupwareError> {
     let id = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    LEAVE_SUBMITTED.store(false, Ordering::SeqCst);
     let receipt_count = receipts.len();
     if let Ok(mut slot) = PENDING_RECEIPTS.lock() {
         *slot = Some(PendingReceipts { id, files: receipts });
@@ -487,7 +568,10 @@ async fn open_draft_window(
                 return;
             }
             // 페이지마다 한 번만 실행되도록 스크립트 안에서 막습니다. 로그인 화면으로 바뀌면 스스로 멈춥니다.
-            let _ = window.eval(script.clone());
+            // 연차 신청완료가 이미 눌렸으면(페이지가 다시 불러와진 경우) 채우기·신청완료를 다시 하지 않고
+            // 결재상신 화면만 찾아 누르는 스크립트를 다시 넣습니다(script_fn 이 그 분기를 만듭니다).
+            let already_submitted = LEAVE_SUBMITTED.load(Ordering::SeqCst);
+            let _ = window.eval(script_fn(already_submitted));
         })
         .on_new_window(move |url, features| open_popup(&popup_app, url, features))
         .build();
@@ -600,7 +684,13 @@ async fn supervise(app: AppHandle, id: u64, form_url: Url, receipt_count: usize)
                     let _ = window.set_focus();
                     return;
                 }
-                "filling" => set_status(id, "filling", &page.step, &page.message),
+                "filling" => {
+                    // 신청완료를 누른 뒤에는(페이지가 다시 불러와져도) 다시 누르지 않습니다.
+                    if page.step == "신청완료" {
+                        LEAVE_SUBMITTED.store(true, Ordering::SeqCst);
+                    }
+                    set_status(id, "filling", &page.step, &page.message);
+                }
                 _ => {}
             }
         }
@@ -672,11 +762,25 @@ async fn watch_attach(app: AppHandle, id: u64, label: String, count: usize) {
 mod tests {
     use super::*;
 
-    /// 스크립트가 제출·저장 계열 버튼 글자를 담고 있지 않은지 확인합니다(누를 수 없게).
+    /// 동아리·첨부 스크립트가 제출·저장 계열 버튼 글자를 전혀 담고 있지 않은지 확인합니다(누를 수 없게).
     fn assert_no_submit_words(script: &str) {
         for word in ["상신", "신청완료", "임시저장", "저장", "삭제", "보관"] {
             assert!(!script.contains(word), "스크립트에 「{word}」가 들어 있습니다");
         }
+    }
+
+    /// 연차 스크립트는 신청완료·결재상신만 누르고, 그 밖의 제출·저장 계열 글자나 단독 「상신」 버튼은
+    /// 담고 있지 않아야 합니다(결재 작성 창의 최종 상신은 사용자가 직접 누릅니다).
+    fn assert_leave_submits_only_known_buttons(script: &str) {
+        for word in ["임시저장", "저장", "삭제", "보관"] {
+            assert!(!script.contains(word), "연차 스크립트에 「{word}」가 들어 있습니다");
+        }
+        assert!(
+            !script.contains("buttonByText(document, '상신')"),
+            "연차 스크립트가 단독 「상신」 버튼을 누르려 합니다"
+        );
+        assert!(script.contains("신청완료"), "연차 스크립트에 「신청완료」 클릭 로직이 없습니다");
+        assert!(script.contains("결재상신"), "연차 스크립트에 「결재상신」 클릭 로직이 없습니다");
     }
 
     #[test]
@@ -692,7 +796,8 @@ mod tests {
         assert!(script.contains(r#""to":"20261202""#));
         assert!(script.contains(r#""kind":"연차""#));
         assert!(script.contains(r#"개인 \"사유\""#));
-        assert_no_submit_words(&script);
+        assert!(script.contains(r#""alreadySubmitted":false"#));
+        assert_leave_submits_only_known_buttons(&script);
     }
 
     #[test]
@@ -706,6 +811,24 @@ mod tests {
         .unwrap();
         assert!(script.contains(r#""to":"20261203""#));
         assert!(script.contains(r#""kind":"오후반차""#));
+        assert_leave_submits_only_known_buttons(&script);
+    }
+
+    #[test]
+    fn leave_reinjection_skips_fill_but_still_only_clicks_known_buttons() {
+        let parts = LeaveParts::parse(&LeaveRequest {
+            kind: LeaveKind::AmHalf,
+            from: "2026-12-04".to_owned(),
+            to: "2026-12-04".to_owned(),
+            reason: String::new(),
+        })
+        .unwrap();
+        let fresh = leave_script_with(&parts, false);
+        let reinjected = leave_script_with(&parts, true);
+        assert!(fresh.contains(r#""alreadySubmitted":false"#));
+        assert!(reinjected.contains(r#""alreadySubmitted":true"#));
+        assert_leave_submits_only_known_buttons(&fresh);
+        assert_leave_submits_only_known_buttons(&reinjected);
     }
 
     #[test]
