@@ -42,6 +42,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .primary:hover { background: #1a4cae; }
 .secondary { color: #344257; background: #fff; border-color: #dce2eb; }
 .secondary:hover, .delete-rule:hover { background: #f7f9fc; border-color: #bdc8d8; }
+.primary:disabled, .secondary:disabled { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
 .drop-zone { display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 68px; margin-bottom: 24px; padding: 14px; border: 1px dashed #aab9d0; border-radius: 11px; color: #66758b; background: #fbfcfe; font-size: 13px; }
 .drop-icon { display: grid; place-items: center; width: 31px; height: 31px; border-radius: 9px; color: #2459c4; background: #eaf0fc; font-size: 19px; font-weight: 700; }
 .banner { margin: -8px 0 16px; padding: 11px 14px; border-radius: 8px; font-size: 13px; }
@@ -55,6 +56,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .report-heading { display: flex; align-items: end; justify-content: space-between; gap: 18px; margin: 6px 0 17px; }
 .report-heading h2 { margin: 1px 0 0; font-size: 24px; letter-spacing: -0.045em; }
 .report-heading .eyebrow { overflow-wrap: anywhere; }
+.month-heading { display: flex; align-items: center; gap: 10px; }
+.month-heading h2 { margin: 0; }
+.month-heading button { padding: 7px 12px; font-size: 12px; }
 .summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
 .summary-card { display: flex; min-height: 106px; flex-direction: column; justify-content: center; gap: 3px; padding: 16px 18px; border: 1px solid #e4e9f0; border-radius: 11px; background: #fff; box-shadow: 0 2px 8px #17253d08; }
 .summary-label { color: #768399; font-size: 12px; }
@@ -64,6 +68,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .summary-card.negative strong { color: #c43e3e; }
 .table-card, .panel { border: 1px solid #e3e8ef; border-radius: 11px; background: #fff; box-shadow: 0 2px 8px #17253d08; }
 .table-card { overflow: hidden; }
+.table-card.empty-table { padding: 36px 20px; color: #68768a; text-align: center; }
 .table-scroll { overflow-x: auto; }
 table { width: 100%; min-width: 1230px; border-collapse: collapse; font-size: 12px; white-space: nowrap; }
 thead { background: #f7f9fc; color: #536176; }
@@ -79,6 +84,7 @@ tr.not-counted td.final-cell { color: #919baa; }
 .total-row { background: #f4f7fc; font-weight: 750; }
 .total-row th { text-align: right; }
 .lower-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; margin-top: 16px; }
+.lower-grid.lower-grid-single { grid-template-columns: minmax(0, 1fr); }
 .panel { padding: 18px; }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 15px; }
 .panel-heading h3 { margin: 1px 0 0; font-size: 17px; letter-spacing: -0.03em; }

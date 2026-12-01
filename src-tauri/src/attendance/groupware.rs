@@ -41,6 +41,11 @@ pub fn decode_cookie(value: &str) -> String {
     String::from_utf8_lossy(&output).into_owned()
 }
 
+/// "2026-11" 형식(YYYY-MM)을 그 달 1일로 바꿉니다. 형식이 올바르지 않으면 None입니다.
+pub fn parse_month(text: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(&format!("{text}-01"), "%Y-%m-%d").ok()
+}
+
 pub fn month_range(today: NaiveDate) -> (NaiveDate, NaiveDate) {
     let first = today.with_day(1).expect("day 1 exists");
     let last = first
@@ -182,10 +187,9 @@ pub fn read_detail_rows(body: &[u8]) -> Result<Vec<RawRow>, String> {
             response.result_code
         ));
     }
+    // 사번은 로그인 세션에서 읽으므로 빈 결과는 오류가 아니라 그 달에 조회할 근무일이 없다는 뜻입니다
+    // (예: 매월 1일, 또는 입사 전 달 조회).
     let rows = response.result_data.unwrap_or_default();
-    if rows.is_empty() {
-        return Err("그룹웨어에서 받은 근무일 데이터가 없습니다. 사번을 확인하세요".to_owned());
-    }
     rows.into_iter()
         .map(|row| {
             let date = NaiveDate::parse_from_str(&row.at_dt, "%Y%m%d")
@@ -222,8 +226,8 @@ pub fn read_detail_rows(body: &[u8]) -> Result<Vec<RawRow>, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_cookie, detail_request, month_range, read_detail_rows, read_session_user,
-        read_today_arrival, sign, today_request, SessionUser,
+        decode_cookie, detail_request, month_range, parse_month, read_detail_rows,
+        read_session_user, read_today_arrival, sign, today_request, SessionUser,
     };
     use chrono::NaiveDate;
 
@@ -316,7 +320,16 @@ mod tests {
             .unwrap_err()
             .contains("denied"));
         assert!(read_detail_rows(br#"{"resultCode":0,"resultData":[]}"#)
-            .unwrap_err()
-            .contains("사번"));
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn parses_year_month_text_into_the_first_day() {
+        assert_eq!(parse_month("2026-11"), NaiveDate::from_ymd_opt(2026, 11, 1));
+        assert_eq!(parse_month("2026-2"), NaiveDate::from_ymd_opt(2026, 2, 1));
+        assert_eq!(parse_month("2026-13"), None);
+        assert_eq!(parse_month("not-a-month"), None);
+        assert_eq!(parse_month(""), None);
     }
 }

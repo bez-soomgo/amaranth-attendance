@@ -5,16 +5,32 @@ mod groupware;
 use attendance::{
     calc::analyze,
     export::write_report,
+    groupware::parse_month,
     model::{Analysis, ItemRule, RawRow, Summary, TodayPlan},
     parse::read_rows,
     rules::{load_rules, norm, save_rules},
     time::{fmt_clock, parse_hm},
     today::plan_today as calculate_today_plan,
 };
-use chrono::Local;
+use chrono::{Datelike, Local, NaiveDate};
 use groupware::GroupwareError;
 use std::{collections::BTreeMap, fs, path::PathBuf};
 use tauri::{AppHandle, Manager};
+
+/// 조회할 달(`YYYY-MM`)을 그 달 1일로 바꿉니다. 생략하면 이번 달, 형식이 잘못됐거나 이번 달보다
+/// 뒤면 오류입니다.
+fn resolve_month(month: Option<String>) -> Result<NaiveDate, String> {
+    let current = Local::now().date_naive().with_day(1).expect("day 1 exists");
+    let month = match month {
+        None => current,
+        Some(text) => parse_month(&text)
+            .ok_or_else(|| "조회할 달 형식이 올바르지 않습니다 (YYYY-MM)".to_owned())?,
+    };
+    if month > current {
+        return Err("이번 달 이후는 조회할 수 없습니다".to_owned());
+    }
+    Ok(month)
+}
 
 fn rules_path(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
@@ -74,8 +90,9 @@ fn export_report(app: AppHandle, path: String, out_path: String) -> Result<(), S
 }
 
 #[tauri::command]
-async fn fetch_groupware(app: AppHandle) -> Result<Analysis, GroupwareError> {
-    let data = groupware::fetch(&app).await?;
+async fn fetch_groupware(app: AppHandle, month: Option<String>) -> Result<Analysis, GroupwareError> {
+    let month = resolve_month(month).map_err(|message| GroupwareError::Failed { message })?;
+    let data = groupware::fetch(&app, month).await?;
     let mut analysis =
         analyze_rows(&app, &data.rows).map_err(|message| GroupwareError::Failed { message })?;
     // 출결 상세에는 오늘 행이 없으므로 메인 화면의 오늘 출근 기록으로 채웁니다.
@@ -84,6 +101,10 @@ async fn fetch_groupware(app: AppHandle) -> Result<Analysis, GroupwareError> {
         if report.in_progress_arrival.is_none() && !data.rows.iter().any(|row| row.date == today) {
             report.in_progress_arrival = Some(fmt_clock(arrival));
         }
+    }
+    // 근무일이 없는 달(예: 1일 조회)은 period()가 빈 문자열을 돌려주므로 선택한 달로 채웁니다.
+    if let Analysis::Ready { report } = &mut analysis {
+        report.period = month.format("%Y-%m").to_string();
     }
     Ok(analysis)
 }
@@ -109,11 +130,20 @@ fn groupware_credentials(app: AppHandle) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-async fn export_groupware_report(app: AppHandle, out_path: String) -> Result<(), String> {
-    let rows = groupware::fetch_rows(&app)
+async fn export_groupware_report(
+    app: AppHandle,
+    out_path: String,
+    month: Option<String>,
+) -> Result<(), String> {
+    let month = resolve_month(month)?;
+    let rows = groupware::fetch_rows(&app, month)
         .await
         .map_err(|error| error.message())?;
-    write_ready_report(analyze_rows(&app, &rows)?, &out_path)
+    let mut analysis = analyze_rows(&app, &rows)?;
+    if let Analysis::Ready { report } = &mut analysis {
+        report.period = month.format("%Y-%m").to_string();
+    }
+    write_ready_report(analysis, &out_path)
 }
 
 #[tauri::command]

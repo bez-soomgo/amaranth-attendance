@@ -5,7 +5,7 @@ use crate::attendance::{
     },
     model::RawRow,
 };
-use chrono::{Local, Utc};
+use chrono::{Datelike, Local, NaiveDate, Utc};
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -241,8 +241,8 @@ async fn post(session: &Session, path: &str, body: &serde_json::Value) -> Result
         .map_err(|error| CallError::Failed(format!("그룹웨어 응답을 읽을 수 없습니다: {error}")))
 }
 
-async fn fetch_detail(session: &Session) -> Result<Vec<RawRow>, CallError> {
-    let (from, to) = month_range(Local::now().date_naive());
+async fn fetch_detail(session: &Session, month: NaiveDate) -> Result<Vec<RawRow>, CallError> {
+    let (from, to) = month_range(month);
     let body = post(session, DETAIL_PATH, &detail_request(&session.emp_code, from, to)).await?;
     read_detail_rows(&body).map_err(CallError::Failed)
 }
@@ -254,23 +254,35 @@ async fn fetch_today_arrival(session: &Session) -> Option<i32> {
     read_today_arrival(&body, today)
 }
 
-/// 이번 달 출결 행과 오늘 출근 시각을 가져옵니다.
-pub async fn fetch(app: &AppHandle) -> Result<GroupwareData, GroupwareError> {
-    let (rows, session) = fetch_with_session(app).await?;
-    let today_arrival = fetch_today_arrival(&session).await;
+fn is_current_month(month: NaiveDate) -> bool {
+    let today = Local::now().date_naive();
+    month.year() == today.year() && month.month() == today.month()
+}
+
+/// 선택한 달의 출결 행을 가져옵니다. 오늘 출근 시각(메인 화면 기준)은 선택한 달이 이번 달일 때만 가져옵니다.
+pub async fn fetch(app: &AppHandle, month: NaiveDate) -> Result<GroupwareData, GroupwareError> {
+    let (rows, session) = fetch_with_session(app, month).await?;
+    let today_arrival = if is_current_month(month) {
+        fetch_today_arrival(&session).await
+    } else {
+        None
+    };
     Ok(GroupwareData { rows, today_arrival })
 }
 
-pub async fn fetch_rows(app: &AppHandle) -> Result<Vec<RawRow>, GroupwareError> {
-    fetch_with_session(app).await.map(|(rows, _)| rows)
+pub async fn fetch_rows(app: &AppHandle, month: NaiveDate) -> Result<Vec<RawRow>, GroupwareError> {
+    fetch_with_session(app, month).await.map(|(rows, _)| rows)
 }
 
-/// 저장된 세션 → 로그인 창 세션 순으로 시도해 이번 달 출결 행을 가져옵니다.
-async fn fetch_with_session(app: &AppHandle) -> Result<(Vec<RawRow>, Session), GroupwareError> {
+/// 저장된 세션 → 로그인 창 세션 순으로 시도해 선택한 달의 출결 행을 가져옵니다.
+async fn fetch_with_session(
+    app: &AppHandle,
+    month: NaiveDate,
+) -> Result<(Vec<RawRow>, Session), GroupwareError> {
     let mut settings = load_settings(app)?;
     let stored = settings.session.clone();
     if let Some(session) = &stored {
-        match fetch_detail(session).await {
+        match fetch_detail(session, month).await {
             Ok(rows) => return Ok((rows, session.clone())),
             Err(CallError::Failed(message)) => return Err(failed(message)),
             Err(CallError::Unauthorized) => {
@@ -287,7 +299,7 @@ async fn fetch_with_session(app: &AppHandle) -> Result<(Vec<RawRow>, Session), G
     else {
         return Err(GroupwareError::LoginRequired { window_open });
     };
-    match fetch_detail(&session).await {
+    match fetch_detail(&session, month).await {
         Ok(rows) => {
             settings.session = Some(session.clone());
             save_settings(app, &settings)?;

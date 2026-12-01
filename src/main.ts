@@ -36,6 +36,7 @@ type GroupwareError =
 
 let currentPath: string | null = null;
 let source: "file" | "groupware" | null = null;
+let selectedMonth = currentMonth();
 let loginPoll: number | null = null;
 let fetchInFlight = false;
 let loginFailures = 0;
@@ -141,6 +142,23 @@ function draftBanner(): string {
 
 function localDate(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+/** 이번 달(YYYY-MM)입니다. */
+function currentMonth(): string {
+  return localDate(new Date()).slice(0, 7);
+}
+
+/** `month`(YYYY-MM)에서 `delta`달 만큼 이동한 달입니다. */
+function shiftMonth(month: string, delta: number): string {
+  const [year, monthNum] = month.split("-").map(Number);
+  return localDate(new Date(year, monthNum - 1 + delta, 1)).slice(0, 7);
+}
+
+/** `month`(YYYY-MM)를 "2026년 11월" 형식으로 보여 줍니다. */
+function monthLabel(month: string): string {
+  const [year, monthNum] = month.split("-").map(Number);
+  return `${year}년 ${monthNum}월`;
 }
 
 /** 대상 월 선택지: 지난달(기본)과 이번 달. 값은 YYYY-MM 입니다. */
@@ -249,22 +267,38 @@ function renderReport(report: Report): string {
       <td class="note-cell">${escapeHtml(cells[10])}</td>
     </tr>`;
   }).join("");
+  const isCurrentMonth = selectedMonth === currentMonth();
+  const titleHtml = source === "groupware"
+    ? `<div class="month-heading">
+        <button class="secondary" id="month-prev" type="button">‹ 이전 달</button>
+        <h2>${escapeHtml(report.period)} 근무시간</h2>
+        <button class="secondary" id="month-next" type="button" ${isCurrentMonth ? "disabled" : ""}>다음 달 ›</button>
+      </div>`
+    : `<h2>${escapeHtml(report.period)} 근무시간</h2>`;
+  const tableSection = report.rows.length === 0
+    ? `<section class="table-card empty-table" aria-label="일별 근무시간">
+        <p>${escapeHtml(isCurrentMonth
+          ? "이번 달 지난 근무일 기록이 아직 없습니다. 오늘 근무는 아래 오늘 퇴근 목표에 반영됩니다."
+          : "이 달의 근무일 기록이 없습니다.")}</p>
+      </section>`
+    : `<section class="table-card" aria-label="일별 근무시간">
+        <div class="table-scroll"><table>
+          <thead><tr><th>날짜</th><th>요일</th><th>근태항목</th><th>실출근</th><th>인정출근</th><th>퇴근</th><th>인정근무(휴게 전)</th><th>휴게차감</th><th>반차가산</th><th>최종근무시간</th><th>비고</th></tr></thead>
+          <tbody>${rows}
+            <tr class="total-row"><th colspan="6">합계</th><td class="duration">${formatHm(workedTotal)}</td><td class="duration">${formatHm(breakTotal)}</td><td class="duration">${formatHm(bonusTotal)}</td><td class="duration">${formatHm(finalTotal)}</td><td></td></tr>
+          </tbody>
+        </table></div>
+      </section>`;
+  const showTodayPanel = source !== "groupware" || isCurrentMonth;
   return `<section class="report-section">
     <div class="report-heading">
-      <div><p class="eyebrow">${escapeHtml(source === "groupware" ? "그룹웨어 (로그인한 본인 기록)" : fileName(currentPath))}</p><h2>${escapeHtml(report.period)} 근무시간</h2></div>
-      <button class="primary" id="save-button" type="button">엑셀로 저장</button>
+      <div><p class="eyebrow">${escapeHtml(source === "groupware" ? "그룹웨어 (로그인한 본인 기록)" : fileName(currentPath))}</p>${titleHtml}</div>
+      <button class="primary" id="save-button" type="button" ${report.rows.length === 0 ? "disabled" : ""}>엑셀로 저장</button>
     </div>
     ${renderSummary(report.summary)}
-    <section class="table-card" aria-label="일별 근무시간">
-      <div class="table-scroll"><table>
-        <thead><tr><th>날짜</th><th>요일</th><th>근태항목</th><th>실출근</th><th>인정출근</th><th>퇴근</th><th>인정근무(휴게 전)</th><th>휴게차감</th><th>반차가산</th><th>최종근무시간</th><th>비고</th></tr></thead>
-        <tbody>${rows}
-          <tr class="total-row"><th colspan="6">합계</th><td class="duration">${formatHm(workedTotal)}</td><td class="duration">${formatHm(breakTotal)}</td><td class="duration">${formatHm(bonusTotal)}</td><td class="duration">${formatHm(finalTotal)}</td><td></td></tr>
-        </tbody>
-      </table></div>
-    </section>
-    <div class="lower-grid">
-      ${renderTodayPanel(report)}
+    ${tableSection}
+    <div class="lower-grid ${showTodayPanel ? "" : "lower-grid-single"}">
+      ${showTodayPanel ? renderTodayPanel(report) : ""}
       <section class="panel notes-panel">
         <div class="panel-heading"><div><p class="eyebrow">적용된 기준</p><h3>비고</h3></div></div>
         <ul>${report.notes.map((note) => `<li>${escapeHtml(note)}</li>`).join("")}</ul>
@@ -508,11 +542,12 @@ function resetResult(message: string): void {
   render();
 }
 
-async function loadGroupware(): Promise<void> {
+async function loadGroupware(month = currentMonth()): Promise<void> {
   stopLoginPoll();
   source = "groupware";
   currentPath = null;
-  resetResult("그룹웨어에서 이번 달 출결을 불러오고 있습니다…");
+  selectedMonth = month;
+  resetResult(`${monthLabel(month)} 출결을 불러오고 있습니다…`);
   await fetchGroupware();
 }
 
@@ -528,7 +563,7 @@ async function fetchGroupware(): Promise<void> {
 
 async function fetchGroupwareOnce(): Promise<void> {
   try {
-    const analysis = await invoke<Analysis>("fetch_groupware");
+    const analysis = await invoke<Analysis>("fetch_groupware", { month: selectedMonth });
     stopLoginPoll();
     applyAnalysis(analysis);
   } catch (raw) {
@@ -560,7 +595,7 @@ async function fetchGroupwareOnce(): Promise<void> {
 }
 
 async function reanalyze(): Promise<void> {
-  if (source === "groupware") await loadGroupware();
+  if (source === "groupware") await loadGroupware(selectedMonth);
   else if (currentPath) await analyzeCurrent(currentPath);
 }
 
@@ -602,7 +637,7 @@ async function chooseFile(): Promise<void> {
 }
 
 async function saveReport(): Promise<void> {
-  if (!report || (source === "file" && !currentPath)) return;
+  if (!report || report.rows.length === 0 || (source === "file" && !currentPath)) return;
   errorMessage = "";
   successMessage = "";
   try {
@@ -611,7 +646,7 @@ async function saveReport(): Promise<void> {
       filters: [{ name: "Excel", extensions: ["xlsx"] }],
     });
     if (!output) return;
-    if (source === "groupware") await invoke("export_groupware_report", { outPath: output });
+    if (source === "groupware") await invoke("export_groupware_report", { outPath: output, month: selectedMonth });
     else await invoke("export_report", { path: currentPath, outPath: output });
     successMessage = `저장했습니다: ${output}`;
     render();
@@ -919,6 +954,8 @@ function bindControls(): void {
   document.querySelector("#credentials-button")?.addEventListener("click", () => void showCredentials());
   document.querySelector("#rules-button")?.addEventListener("click", () => void showRules());
   document.querySelector("#save-button")?.addEventListener("click", () => void saveReport());
+  document.querySelector("#month-prev")?.addEventListener("click", () => void loadGroupware(shiftMonth(selectedMonth, -1)));
+  document.querySelector("#month-next")?.addEventListener("click", () => void loadGroupware(shiftMonth(selectedMonth, 1)));
   document.querySelector("#today-calculate")?.addEventListener("click", () => void calculateToday());
   document.querySelector<HTMLSelectElement>("#today-bonus-auto")?.addEventListener("change", (event) => {
     bonusChoice = (event.target as HTMLSelectElement).value === "bonus";
