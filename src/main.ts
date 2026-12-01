@@ -13,7 +13,19 @@ const ruleOptions: Array<{ value: ItemRule; label: string }> = [
   { value: "exclude", label: "계산 제외" },
 ];
 
-type LeaveKind = "annual" | "amHalf" | "pmHalf";
+type LeaveFormType = "annual" | "welfare";
+type LeaveKind =
+  | "annual"
+  | "amHalf"
+  | "pmHalf"
+  | "longService"
+  | "refresh"
+  | "birthday"
+  | "healthCheck"
+  | "reward"
+  | "shortened"
+  | "dayOff";
+type WelfareTime = "all" | "am" | "pm";
 
 interface DraftSettings {
   leaveReason: string;
@@ -55,12 +67,26 @@ let savedLoginId: string | null = null;
 let draftKind: "leave" | "club" | null = null;
 let draftPoll: number | null = null;
 let draftNotice: { tone: "info" | "success" | "error"; text: string } | null = null;
-const leaveKinds: Array<{ value: LeaveKind; label: string }> = [
+const annualLeaveKinds: Array<{ value: LeaveKind; label: string }> = [
   { value: "annual", label: "연차" },
   { value: "amHalf", label: "오전반차" },
   { value: "pmHalf", label: "오후반차" },
 ];
-let leaveForm = { kind: "annual" as LeaveKind, from: "", to: "", reason: "" };
+const welfareLeaveKinds: Array<{ value: LeaveKind; label: string }> = [
+  { value: "longService", label: "장기근속휴가" },
+  { value: "refresh", label: "리프레쉬 (2,4주년 조정대상자)" },
+  { value: "birthday", label: "생일휴가" },
+  { value: "healthCheck", label: "건강검진" },
+  { value: "reward", label: "포상휴가" },
+  { value: "shortened", label: "단축(명절·연 마지막 날)" },
+  { value: "dayOff", label: "Day Off" },
+];
+const welfareTimeOptions: Array<{ value: WelfareTime; label: string }> = [
+  { value: "all", label: "종일" },
+  { value: "am", label: "오전" },
+  { value: "pm", label: "오후" },
+];
+let leaveForm = { formType: "annual" as LeaveFormType, kind: "annual" as LeaveKind, from: "", to: "", reason: "", time: "all" as WelfareTime };
 let clubForm = {
   month: "",
   clubName: "커피",
@@ -343,6 +369,26 @@ function renderTodayPlan(plan: TodayPlan): string {
   return `<div class="today-result" role="status">${result}${plan.halfDayNotice ? `<p>반차일은 14:00 이전에 퇴근하면 휴게 1시간이 차감되지 않습니다.</p>` : ""}</div>`;
 }
 
+/** 복지휴가(Day Off 제외)만 시작/종료시간(종일·오전·오후) 선택을 보여줍니다. */
+function leaveShowsTimeSelect(): boolean {
+  return leaveForm.formType === "welfare" && leaveForm.kind !== "dayOff";
+}
+
+/** 날짜를 하루만 입력받는지(연차휴가신청서의 오전·오후반차, 복지휴가의 오전·오후 시간). */
+function leaveIsSingleDate(): boolean {
+  return leaveForm.formType === "welfare"
+    ? leaveShowsTimeSelect() && leaveForm.time !== "all"
+    : leaveForm.kind !== "annual";
+}
+
+/** 양식·종류를 바꾸기 전, 화면에 입력된 날짜·사유를 모달 상태에 먼저 옮겨 둡니다(다시 그릴 때 잃지 않도록). */
+function syncLeaveFieldsFromDom(): void {
+  leaveForm.from = document.querySelector<HTMLInputElement>("#leave-from")?.value ?? leaveForm.from;
+  const toInput = document.querySelector<HTMLInputElement>("#leave-to");
+  if (toInput) leaveForm.to = toInput.value;
+  leaveForm.reason = document.querySelector<HTMLInputElement>("#leave-reason")?.value ?? leaveForm.reason;
+}
+
 function renderModal(): string {
   if (activeModal === "unknown") {
     const groups = unknownItems.map((item, index) => `<fieldset class="rule-choice">
@@ -394,9 +440,9 @@ function renderModal(): string {
     return `<div class="modal-backdrop"><section class="modal draft-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <h2 id="modal-title">기안 작성</h2>
       <div class="modal-content">
-        <p class="draft-hint">고른 값으로 그룹웨어 양식을 미리 채웁니다. 연차·반차는 입력값을 확인한 뒤 신청완료와 결재상신까지 자동으로 누르고, 뜨는 결재 작성 창에서 상신만 직접 누르면 됩니다. 동아리 활동 내역서는 상신(결재상신 포함)을 그룹웨어 창에서 직접 누르세요.</p>
+        <p class="draft-hint">고른 값으로 그룹웨어 양식을 미리 채웁니다. 연차·반차·복지휴가는 입력값을 확인한 뒤 신청완료와 결재상신까지 자동으로 누르고, 뜨는 결재 작성 창에서 상신만 직접 누르면 됩니다. 동아리 활동 내역서는 상신(결재상신 포함)을 그룹웨어 창에서 직접 누르세요.</p>
         <div class="draft-choices">
-          <button class="draft-choice" id="draft-choose-leave" type="button"><strong>연차·반차</strong><span>연차휴가신청서</span></button>
+          <button class="draft-choice" id="draft-choose-leave" type="button"><strong>연차·반차·복지휴가</strong><span>연차휴가신청서 · 복지휴가신청서</span></button>
           <button class="draft-choice" id="draft-choose-club" type="button"><strong>동아리 활동 내역서</strong><span>카드 내역·용도·내용 자동 입력</span></button>
         </div>
       </div>
@@ -404,23 +450,41 @@ function renderModal(): string {
     </section></div>`;
   }
   if (activeModal === "leaveDraft") {
-    const half = leaveForm.kind !== "annual";
-    return `<div class="modal-backdrop"><section class="modal draft-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-      <h2 id="modal-title">연차·반차 신청</h2>
-      <div class="modal-content draft-form">
-        <fieldset class="draft-fieldset">
+    const isWelfare = leaveForm.formType === "welfare";
+    const showTimeSelect = leaveShowsTimeSelect();
+    const half = leaveIsSingleDate();
+    const kindRow = isWelfare
+      ? `<label>근태구분<select id="leave-welfare-kind">${welfareLeaveKinds.map((option) => `<option value="${option.value}" ${leaveForm.kind === option.value ? "selected" : ""}>${escapeHtml(option.label)}</option>`).join("")}</select></label>
+        ${showTimeSelect ? `<label>시간<select id="leave-time">${welfareTimeOptions.map((option) => `<option value="${option.value}" ${leaveForm.time === option.value ? "selected" : ""}>${escapeHtml(option.label)}</option>`).join("")}</select></label>` : ""}`
+      : `<fieldset class="draft-fieldset">
           <legend>종류</legend>
-          <div class="radio-grid three">${leaveKinds.map((option) => `<label class="radio-option">
+          <div class="radio-grid three">${annualLeaveKinds.map((option) => `<label class="radio-option">
             <input type="radio" name="leave-kind" value="${option.value}" ${leaveForm.kind === option.value ? "checked" : ""} />
             <span>${escapeHtml(option.label)}</span>
           </label>`).join("")}</div>
+        </fieldset>`;
+    return `<div class="modal-backdrop"><section class="modal draft-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <h2 id="modal-title">${isWelfare ? "복지휴가" : "연차·반차"} 신청</h2>
+      <div class="modal-content draft-form">
+        <fieldset class="draft-fieldset">
+          <legend>양식</legend>
+          <div class="radio-grid">${([
+            { value: "annual" as LeaveFormType, label: "연차휴가" },
+            { value: "welfare" as LeaveFormType, label: "복지휴가" },
+          ]).map((option) => `<label class="radio-option">
+            <input type="radio" name="leave-form-type" value="${option.value}" ${leaveForm.formType === option.value ? "checked" : ""} />
+            <span>${escapeHtml(option.label)}</span>
+          </label>`).join("")}</div>
         </fieldset>
+        ${kindRow}
         <div class="draft-row">
           <label>${half ? "날짜" : "시작일"}<input id="leave-from" type="date" value="${escapeHtml(leaveForm.from)}" /></label>
           ${half ? "" : `<label>종료일<input id="leave-to" type="date" value="${escapeHtml(leaveForm.to)}" /></label>`}
         </div>
         <label>사유 (선택)<input id="leave-reason" type="text" value="${escapeHtml(leaveForm.reason)}" placeholder="비고(사유)에 들어갑니다" /></label>
-        <p class="draft-hint">휴가구분·휴가기간·비고(사유)를 채운 값과 화면에 반영된 값이 맞는지 확인한 뒤 신청완료를 자동으로 누릅니다(이 순간 그룹웨어에 연차 신청이 생성됩니다). 이어서 뜨는 결재상신 화면도 자동으로 누르고, 새로 열리는 결재 작성 창에서 내용을 확인하고 상신만 직접 누르세요.</p>
+        <p class="draft-hint">${isWelfare
+          ? "근태구분·신청기간·비고(사유)를 채운 값과 화면에 반영된 값이 맞는지 확인한 뒤 신청완료를 자동으로 누릅니다(이 순간 그룹웨어에 신청이 생성됩니다). 이어서 뜨는 결재상신 화면도 자동으로 누르고, 새로 열리는 결재 작성 창에서 내용을 확인하고 상신만 직접 누르세요."
+          : "휴가구분·휴가기간·비고(사유)를 채운 값과 화면에 반영된 값이 맞는지 확인한 뒤 신청완료를 자동으로 누릅니다(이 순간 그룹웨어에 연차 신청이 생성됩니다). 이어서 뜨는 결재상신 화면도 자동으로 누르고, 새로 열리는 결재 작성 창에서 내용을 확인하고 상신만 직접 누르세요."}</p>
       </div>
       <div class="modal-actions"><button class="secondary" id="draft-back" type="button">뒤로</button><button class="primary" id="leave-open" type="button">양식 열기</button></div>
     </section></div>`;
@@ -773,7 +837,14 @@ async function showDraftChooser(): Promise<void> {
   try {
     const settings = await invoke<DraftSettings>("draft_settings");
     const today = localDate(new Date());
-    leaveForm = { kind: leaveForm.kind, from: leaveForm.from || today, to: leaveForm.to || today, reason: settings.leaveReason };
+    leaveForm = {
+      formType: leaveForm.formType,
+      kind: leaveForm.kind,
+      from: leaveForm.from || today,
+      to: leaveForm.to || today,
+      reason: settings.leaveReason,
+      time: leaveForm.time,
+    };
     clubForm = {
       month: clubForm.month || clubMonthOptions()[0].value,
       clubName: settings.clubName,
@@ -914,7 +985,7 @@ async function openDraft(kind: "leave" | "club", command: string, request: unkno
 
 async function openLeaveDraft(): Promise<void> {
   leaveForm.from = document.querySelector<HTMLInputElement>("#leave-from")?.value ?? "";
-  leaveForm.to = leaveForm.kind === "annual" ? document.querySelector<HTMLInputElement>("#leave-to")?.value ?? "" : leaveForm.from;
+  leaveForm.to = leaveIsSingleDate() ? leaveForm.from : document.querySelector<HTMLInputElement>("#leave-to")?.value ?? "";
   leaveForm.reason = document.querySelector<HTMLInputElement>("#leave-reason")?.value ?? "";
   if (!leaveForm.from || !leaveForm.to) {
     draftNotice = { tone: "error", text: "날짜를 입력하세요." };
@@ -926,7 +997,13 @@ async function openLeaveDraft(): Promise<void> {
     render();
     return;
   }
-  await openDraft("leave", "open_leave_draft", { ...leaveForm });
+  await openDraft("leave", "open_leave_draft", {
+    kind: leaveForm.kind,
+    from: leaveForm.from,
+    to: leaveForm.to,
+    reason: leaveForm.reason,
+    time: leaveForm.time,
+  });
 }
 
 async function openClubDraft(): Promise<void> {
@@ -1007,14 +1084,31 @@ function bindDraftControls(): void {
     activeModal = "clubDraft";
     render();
   });
+  document.querySelectorAll<HTMLInputElement>('input[name="leave-form-type"]').forEach((input) => {
+    input.addEventListener("change", () => {
+      syncLeaveFieldsFromDom();
+      leaveForm.formType = input.value as LeaveFormType;
+      leaveForm.kind = leaveForm.formType === "welfare" ? welfareLeaveKinds[0].value : "annual";
+      leaveForm.time = "all";
+      render();
+    });
+  });
   document.querySelectorAll<HTMLInputElement>('input[name="leave-kind"]').forEach((input) => {
     input.addEventListener("change", () => {
-      leaveForm.from = document.querySelector<HTMLInputElement>("#leave-from")?.value ?? leaveForm.from;
-      leaveForm.to = document.querySelector<HTMLInputElement>("#leave-to")?.value ?? leaveForm.to;
-      leaveForm.reason = document.querySelector<HTMLInputElement>("#leave-reason")?.value ?? leaveForm.reason;
+      syncLeaveFieldsFromDom();
       leaveForm.kind = input.value as LeaveKind;
       render();
     });
+  });
+  document.querySelector<HTMLSelectElement>("#leave-welfare-kind")?.addEventListener("change", (event) => {
+    syncLeaveFieldsFromDom();
+    leaveForm.kind = (event.target as HTMLSelectElement).value as LeaveKind;
+    render();
+  });
+  document.querySelector<HTMLSelectElement>("#leave-time")?.addEventListener("change", (event) => {
+    syncLeaveFieldsFromDom();
+    leaveForm.time = (event.target as HTMLSelectElement).value as WelfareTime;
+    render();
   });
   document.querySelector("#leave-open")?.addEventListener("click", () => void openLeaveDraft());
   ["#club-month", "#club-name", "#club-card", "#club-per-person", "#club-photo-link"].forEach((selector) => {

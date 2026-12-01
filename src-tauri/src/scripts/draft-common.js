@@ -65,6 +65,21 @@
     return header ? header.closest('tr') : null;
   }
 
+  /**
+   * 행(`row`) 안의 아무 자손 요소에서 시작해 fiber 를 따라 올라가며(`findFiber`) `predicate` 를
+   * 만족하는 첫 fiber 를 찾습니다. 목표 컴포넌트가 정확히 어느 DOM 요소를 그렸는지 모를 때
+   * (버튼 그룹이 아닌 드롭다운처럼) 행 전체를 훑어 찾는 용도입니다. 없으면 null.
+   */
+  function fiberInRow(row, predicate) {
+    if (!row) return null;
+    var elements = row.querySelectorAll('*');
+    for (var index = 0; index < elements.length; index += 1) {
+      var fiber = findFiber(elements[index], predicate);
+      if (fiber) return fiber;
+    }
+    return null;
+  }
+
   /** 글자가 정확히 `label` 인 보이는 버튼을 찾습니다. */
   function buttonByText(root, label) {
     return Array.prototype.find.call((root || document).querySelectorAll('button'), function(button) {

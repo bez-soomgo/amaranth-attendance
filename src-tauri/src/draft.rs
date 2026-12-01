@@ -1,12 +1,14 @@
-//! 자주 쓰는 기안(연차휴가신청서, 동아리 활동 내역서)을 그룹웨어 창에 미리 채워 여는 기능입니다.
+//! 자주 쓰는 기안(연차휴가신청서, 복지휴가신청서, 동아리 활동 내역서)을 그룹웨어 창에 미리 채워 여는
+//! 기능입니다.
 //!
 //! 앱은 보이는 그룹웨어 창(`draft`)을 양식 주소로 새로 열고, 페이지가 다 불러와지면 채우기 스크립트를
 //! `eval` 로 넣습니다. 스크립트는 진행 상황을 페이지 전역 `window.__amaranthDraftStatus` 에만 적고,
 //! Rust 감시 작업이 이 값을 읽어 앱 화면에 알립니다.
 //!
-//! 연차휴가신청서는 입력값을 확인한 뒤 신청완료·결재상신까지 자동으로 누르고, 결재 작성 창(새 창)의
-//! 최종 상신만 사용자가 직접 누릅니다. 동아리 활동 내역서는 상신·결재상신·임시저장·저장·삭제를 누르지
-//! 않으며, 사용자가 창에서 확인한 뒤 직접 누릅니다.
+//! 연차휴가신청서·복지휴가신청서는 같은 근태신청서 화면(HPD0110)의 다른 양식이라 채우기 스크립트
+//! (`leave.js`)를 함께 씁니다. 입력값을 확인한 뒤 신청완료·결재상신까지 자동으로 누르고, 결재 작성
+//! 창(새 창)의 최종 상신만 사용자가 직접 누릅니다. 동아리 활동 내역서는 상신·결재상신·임시저장·저장·삭제를
+//! 누르지 않으며, 사용자가 창에서 확인한 뒤 직접 누릅니다.
 //!
 //! 세션은 웹뷰 쿠키에 맡깁니다. 세션이 없어 로그인 화면으로 가면, 저장된 자격 증명이 있으면 기존
 //! 자동 로그인 스크립트를 넣고, 없으면 사용자가 창에서 로그인하기를 기다린 뒤 양식을 다시 엽니다.
@@ -38,6 +40,9 @@ const WINDOW_LABEL: &str = "draft";
 const POPUP_LABEL_PREFIX: &str = "draft-popup-";
 const LEAVE_PATH: &str =
     "/#/HP/HPD0110/HPD0110?MicroModuleCode=eap&docWidth=1035&formDTp=HP_HPD0110_00011&formId=36";
+/// 복지휴가신청서. 연차휴가신청서와 같은 근태신청서 화면(HPD0110)이고 formDTp·formId만 다릅니다.
+const WELFARE_PATH: &str =
+    "/#/HP/HPD0110/HPD0110?MicroModuleCode=eap&docWidth=1035&formDTp=HP_HPD0110_00101&formId=204";
 const CLUB_PATH: &str =
     "/#/HP/APB1020/APB1020?MicroModuleCode=eap&docWidth=1035&formDTp=APB1020_00001&formId=201";
 const DRAFT_COMMON_JS: &str = include_str!("scripts/draft-common.js");
@@ -120,16 +125,113 @@ pub enum LeaveKind {
     Annual,
     AmHalf,
     PmHalf,
+    /// 이 아래부터는 복지휴가신청서(근태구분) 종류입니다.
+    LongService,
+    Refresh,
+    Birthday,
+    HealthCheck,
+    Reward,
+    Shortened,
+    DayOff,
+}
+
+/// 복지휴가신청서의 시작/종료시간 선택(연차휴가신청서에는 없는 드롭다운).
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WelfareTime {
+    All,
+    Am,
+    Pm,
+}
+
+impl WelfareTime {
+    /// 그룹웨어 드롭다운이 받는 값(`list` 의 `value`).
+    fn code(self) -> &'static str {
+        match self {
+            Self::All => "ALL",
+            Self::Am => "AM",
+            Self::Pm => "PM",
+        }
+    }
 }
 
 impl LeaveKind {
-    /// 그룹웨어 휴가구분 버튼 글자
+    /// 그룹웨어 휴가구분·근태구분 버튼 글자
     fn label(self) -> &'static str {
         match self {
             Self::Annual => "연차",
             Self::AmHalf => "오전반차",
             Self::PmHalf => "오후반차",
+            Self::LongService => "장기근속휴가",
+            Self::Refresh => "리프레쉬 (2,4주년 조정대상자)",
+            Self::Birthday => "생일휴가",
+            Self::HealthCheck => "건강검진",
+            Self::Reward => "포상휴가",
+            Self::Shortened => "단축(명절,연마지막날)",
+            Self::DayOff => "Day Off",
         }
+    }
+
+    /// 버튼 그룹에서 실제로 선택됐는지 확인하는 근태 코드.
+    fn code(self) -> &'static str {
+        match self {
+            Self::Annual => "1101",
+            Self::AmHalf => "1102",
+            Self::PmHalf => "1103",
+            Self::LongService => "1012",
+            Self::Refresh => "1015",
+            Self::Birthday => "1013",
+            Self::HealthCheck => "1014",
+            Self::Reward => "1017",
+            Self::Shortened => "1016",
+            Self::DayOff => "1018",
+        }
+    }
+
+    /// 복지휴가신청서(근태구분) 종류인지. 연차휴가신청서(휴가구분) 종류는 `false`입니다.
+    fn is_welfare(self) -> bool {
+        matches!(
+            self,
+            Self::LongService
+                | Self::Refresh
+                | Self::Birthday
+                | Self::HealthCheck
+                | Self::Reward
+                | Self::Shortened
+                | Self::DayOff
+        )
+    }
+
+    /// 이 종류를 신청할 때 열 양식 주소.
+    fn url_path(self) -> &'static str {
+        if self.is_welfare() {
+            WELFARE_PATH
+        } else {
+            LEAVE_PATH
+        }
+    }
+
+    /// 종류 선택 행의 `th` 글자(연차휴가신청서 휴가구분 / 복지휴가신청서 근태구분).
+    fn kind_row(self) -> &'static str {
+        if self.is_welfare() {
+            "근태구분"
+        } else {
+            "휴가구분"
+        }
+    }
+
+    /// 기간 행의 `th` 글자(연차휴가신청서 휴가기간 / 복지휴가신청서 신청기간).
+    fn period_row(self) -> &'static str {
+        if self.is_welfare() {
+            "신청기간"
+        } else {
+            "휴가기간"
+        }
+    }
+
+    /// 시작/종료시간 드롭다운 선택이 필요한지. Day Off 는 시간 선택 없이 종일로 자동 채워집니다.
+    fn requires_time(self) -> bool {
+        self.is_welfare() && self != Self::DayOff
     }
 }
 
@@ -139,10 +241,13 @@ pub struct LeaveRequest {
     pub kind: LeaveKind,
     /// YYYY-MM-DD
     pub from: String,
-    /// YYYY-MM-DD. 반차면 무시하고 시작일과 같게 둡니다.
+    /// YYYY-MM-DD. 반차(오전/오후)나 복지휴가 시간이 오전/오후면 무시하고 시작일과 같게 둡니다.
     pub to: String,
     #[serde(default)]
     pub reason: String,
+    /// 복지휴가신청서에서만 씁니다. 비워 두면(필요한 종류인데 없으면) 종일로 간주합니다.
+    #[serde(default)]
+    pub time: Option<WelfareTime>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -319,35 +424,48 @@ fn fill_script(params: &serde_json::Value, body: &str) -> String {
     format!("(function() {{\n  var params = {params};\n{PAGE_HELPERS_JS}\n{DRAFT_COMMON_JS}\n{body}\n}})();")
 }
 
-/// 검증을 마친 연차 신청 값입니다. 신청완료 뒤 페이지가 다시 불러와져도 다시 검증하지 않고
+/// 검증을 마친 연차·복지휴가 신청 값입니다. 신청완료 뒤 페이지가 다시 불러와져도 다시 검증하지 않고
 /// 같은 값으로 스크립트를 새로 만들 수 있도록 따로 둡니다.
 struct LeaveParts {
     kind: LeaveKind,
     from: NaiveDate,
     to: NaiveDate,
     reason: String,
+    /// 복지휴가신청서에서만 `Some`입니다(그룹웨어 드롭다운 값 ALL/AM/PM).
+    time_mode: Option<&'static str>,
 }
 
 impl LeaveParts {
     fn parse(request: &LeaveRequest) -> Result<Self, GroupwareError> {
         let from = parse_date(&request.from, "시작일")?;
-        let to = if request.kind == LeaveKind::Annual {
-            parse_date(&request.to, "종료일")?
-        } else {
-            from
-        };
+        let kind = request.kind;
+        let time = if kind.requires_time() { Some(request.time.unwrap_or(WelfareTime::All)) } else { None };
+        // 오전반차·오후반차(연차휴가신청서)나 복지휴가의 오전/오후 시간은 하루만 신청할 수 있습니다.
+        let single_day = matches!(kind, LeaveKind::AmHalf | LeaveKind::PmHalf)
+            || matches!(time, Some(WelfareTime::Am) | Some(WelfareTime::Pm));
+        let to = if single_day { from } else { parse_date(&request.to, "종료일")? };
         if to < from {
             return Err(failed("종료일이 시작일보다 빠릅니다"));
         }
-        Ok(Self { kind: request.kind, from, to, reason: request.reason.trim().to_owned() })
+        Ok(Self {
+            kind,
+            from,
+            to,
+            reason: request.reason.trim().to_owned(),
+            time_mode: time.map(WelfareTime::code),
+        })
     }
 }
 
-/// 연차휴가신청서 채우기 스크립트를 만듭니다. `already_submitted` 가 true 면(페이지가 다시 불러와진
-/// 경우) 채우기·신청완료를 다시 하지 않고 결재상신 화면만 찾아 누릅니다.
+/// 연차휴가신청서·복지휴가신청서 채우기 스크립트를 만듭니다. `already_submitted` 가 true 면(페이지가
+/// 다시 불러와진 경우) 채우기·신청완료를 다시 하지 않고 결재상신 화면만 찾아 누릅니다.
 fn leave_script_with(parts: &LeaveParts, already_submitted: bool) -> String {
     let params = serde_json::json!({
         "kind": parts.kind.label(),
+        "code": parts.kind.code(),
+        "kindRow": parts.kind.kind_row(),
+        "periodRow": parts.kind.period_row(),
+        "timeMode": parts.time_mode,
         "from": compact(parts.from),
         "to": compact(parts.to),
         "reason": parts.reason,
@@ -396,15 +514,16 @@ pub fn club_script(request: &ClubRequest) -> Result<String, GroupwareError> {
     Ok(fill_script(&params, CLUB_JS))
 }
 
-/// 연차휴가신청서를 채워 엽니다. 입력값을 확인한 뒤 신청완료·결재상신까지 자동으로 누릅니다.
-/// 사유는 다음에 쓰도록 기억해 둡니다.
+/// 연차휴가신청서·복지휴가신청서를 채워 엽니다(종류에 따라 양식 주소가 다릅니다). 입력값을 확인한 뒤
+/// 신청완료·결재상신까지 자동으로 누릅니다. 사유는 다음에 쓰도록 기억해 둡니다.
 pub async fn open_leave(app: &AppHandle, request: LeaveRequest) -> Result<(), GroupwareError> {
     let parts = LeaveParts::parse(&request)?;
+    let path = parts.kind.url_path();
     let mut settings = load_settings(app)?;
     settings.leave_reason = parts.reason.clone();
     save_settings(app, &settings)?;
     let script_fn: ScriptBuilder = Box::new(move |already_submitted| leave_script_with(&parts, already_submitted));
-    open_draft_window(app, LEAVE_PATH, script_fn, Vec::new()).await
+    open_draft_window(app, path, script_fn, Vec::new()).await
 }
 
 /// 동아리 활동 내역서를 채워 엽니다. 동아리명·카드 이름·참석자·1인당 금액은 기억해 둡니다.
@@ -790,6 +909,7 @@ mod tests {
             from: "2026-12-01".to_owned(),
             to: "2026-12-02".to_owned(),
             reason: "개인 \"사유\" </script>".to_owned(),
+            time: None,
         })
         .unwrap();
         assert!(script.contains(r#""from":"20261201""#));
@@ -797,6 +917,9 @@ mod tests {
         assert!(script.contains(r#""kind":"연차""#));
         assert!(script.contains(r#"개인 \"사유\""#));
         assert!(script.contains(r#""alreadySubmitted":false"#));
+        assert!(script.contains(r#""kindRow":"휴가구분""#));
+        assert!(script.contains(r#""periodRow":"휴가기간""#));
+        assert!(script.contains(r#""timeMode":null"#));
         assert_leave_submits_only_known_buttons(&script);
     }
 
@@ -807,6 +930,7 @@ mod tests {
             from: "2026-12-03".to_owned(),
             to: "2026-12-09".to_owned(),
             reason: String::new(),
+            time: None,
         })
         .unwrap();
         assert!(script.contains(r#""to":"20261203""#));
@@ -821,6 +945,7 @@ mod tests {
             from: "2026-12-04".to_owned(),
             to: "2026-12-04".to_owned(),
             reason: String::new(),
+            time: None,
         })
         .unwrap();
         let fresh = leave_script_with(&parts, false);
@@ -838,8 +963,77 @@ mod tests {
             from: "2026-12-03".to_owned(),
             to: "2026-12-01".to_owned(),
             reason: String::new(),
+            time: None,
         })
         .is_err());
+    }
+
+    #[test]
+    fn welfare_script_uses_welfare_rows_code_and_time() {
+        let script = leave_script(&LeaveRequest {
+            kind: LeaveKind::Shortened,
+            from: "2026-12-01".to_owned(),
+            to: "2026-12-01".to_owned(),
+            reason: String::new(),
+            time: Some(WelfareTime::Am),
+        })
+        .unwrap();
+        assert!(script.contains(r#""code":"1016""#));
+        assert!(script.contains(r#""kindRow":"근태구분""#));
+        assert!(script.contains(r#""periodRow":"신청기간""#));
+        assert!(script.contains(r#""timeMode":"AM""#));
+        assert!(script.contains(r#""kind":"단축(명절,연마지막날)""#));
+        assert_leave_submits_only_known_buttons(&script);
+    }
+
+    #[test]
+    fn welfare_am_pm_time_forces_single_day() {
+        let parts = LeaveParts::parse(&LeaveRequest {
+            kind: LeaveKind::Birthday,
+            from: "2026-12-01".to_owned(),
+            to: "2026-12-05".to_owned(),
+            reason: String::new(),
+            time: Some(WelfareTime::Pm),
+        })
+        .unwrap();
+        assert_eq!(parts.from, parts.to);
+        assert_eq!(parts.time_mode, Some("PM"));
+    }
+
+    #[test]
+    fn welfare_missing_time_defaults_to_all_day() {
+        let parts = LeaveParts::parse(&LeaveRequest {
+            kind: LeaveKind::Reward,
+            from: "2026-12-01".to_owned(),
+            to: "2026-12-02".to_owned(),
+            reason: String::new(),
+            time: None,
+        })
+        .unwrap();
+        assert_eq!(parts.time_mode, Some("ALL"));
+        assert_eq!(parts.to, NaiveDate::from_ymd_opt(2026, 12, 2).unwrap());
+    }
+
+    #[test]
+    fn day_off_ignores_time_and_allows_multi_day() {
+        let parts = LeaveParts::parse(&LeaveRequest {
+            kind: LeaveKind::DayOff,
+            from: "2026-12-01".to_owned(),
+            to: "2026-12-03".to_owned(),
+            reason: String::new(),
+            time: Some(WelfareTime::Am),
+        })
+        .unwrap();
+        assert_eq!(parts.time_mode, None);
+        assert_eq!(parts.to, NaiveDate::from_ymd_opt(2026, 12, 3).unwrap());
+    }
+
+    #[test]
+    fn welfare_kind_opens_welfare_url_leave_kind_opens_leave_url() {
+        assert_eq!(LeaveKind::DayOff.url_path(), WELFARE_PATH);
+        assert_eq!(LeaveKind::Reward.url_path(), WELFARE_PATH);
+        assert_eq!(LeaveKind::Annual.url_path(), LEAVE_PATH);
+        assert_eq!(LeaveKind::AmHalf.url_path(), LEAVE_PATH);
     }
 
     #[test]
