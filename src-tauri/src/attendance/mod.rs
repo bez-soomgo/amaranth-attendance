@@ -1,6 +1,7 @@
 pub mod calc;
 pub mod export;
 pub mod groupware;
+pub mod menubar;
 pub mod model;
 pub mod parse;
 pub mod rules;
