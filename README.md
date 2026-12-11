@@ -61,3 +61,19 @@ git push origin vX.Y.Z
 ```
 
 GitHub Actions가 Windows 설치 파일과 macOS universal `.dmg`를 Releases에 게시합니다. 앱은 서명되지 않습니다.
+
+## 자동 업데이트
+
+v0.2.0부터 앱이 시작할 때와 이후 6시간마다 새 릴리스를 확인하고, 있으면 알림을 보낸 뒤 받아서 설치할 수 있습니다. 업데이트 파일은 Tauri 서명 키로 서명하므로, 처음 한 번만 아래를 준비하세요.
+
+1. 서명 키를 만듭니다(한 번만).
+   ```sh
+   npm run tauri signer generate -- -w ~/.tauri/amaranth-attendance.key
+   ```
+   명령이 출력하는 공개키를 `src-tauri/tauri.conf.json`의 `plugins.updater.pubkey`에 붙여 넣습니다(지금은 `REPLACE_WITH_TAURI_SIGNER_PUBKEY` 자리표시자가 들어 있습니다).
+2. 저장소 Settings → Secrets and variables → Actions에 아래 두 개를 등록합니다.
+   - `TAURI_SIGNING_PRIVATE_KEY`: 위에서 만든 키 파일(`~/.tauri/amaranth-attendance.key`)의 내용
+   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: 키를 만들 때 넣은 비밀번호(없으면 빈 값)
+3. 이후 태그를 푸시하면 `release.yml`이 서명된 업데이트 파일과 `latest.json`을 함께 Releases에 올리고, 다음 실행부터 앱이 이를 보고 자동 업데이트를 확인합니다.
+
+**v0.1.4 이하를 쓰고 있다면** 이 버전에는 업데이트 확인 기능이 없으므로, v0.2.0은 [Releases](https://github.com/bez-soomgo/amaranth-attendance/releases)에서 한 번 직접 내려받아 설치해야 합니다. 그 이후부터는 자동으로 새 버전을 안내합니다.

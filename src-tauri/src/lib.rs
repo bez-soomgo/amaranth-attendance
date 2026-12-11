@@ -1,6 +1,8 @@
 pub mod attendance;
 mod draft;
 mod groupware;
+mod prefs;
+mod updater;
 
 use attendance::{
     calc::analyze,
@@ -182,6 +184,20 @@ fn plan_today(summary: Summary, arrival: String, bonus: bool) -> Result<TodayPla
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_positioner::init())
+        .setup(|app| {
+            #[cfg(desktop)]
+            {
+                use tauri_plugin_autostart::MacosLauncher;
+                app.handle()
+                    .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))?;
+            }
+            updater::spawn_update_checker(app.handle().clone());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             analyze_file,
             set_item_rules,
@@ -199,7 +215,11 @@ pub fn run() {
             set_draft_settings,
             open_leave_draft,
             open_club_draft,
-            draft_status
+            draft_status,
+            prefs::get_prefs,
+            prefs::set_prefs,
+            updater::check_update,
+            updater::install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
