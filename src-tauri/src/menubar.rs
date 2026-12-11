@@ -24,7 +24,7 @@ use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike};
 use serde::Serialize;
 use std::{collections::BTreeMap, sync::Mutex, time::Duration};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_notification::{NotificationExt, PermissionState};
+use tauri_plugin_notification::NotificationExt;
 
 /// 트레이 아이콘 id. 배경 루프가 `app.tray_by_id`로 제목을 갱신할 때도 같은 값을 쓴다.
 pub const TRAY_ID: &str = "menubar-tray";
@@ -258,25 +258,37 @@ async fn tick_once(app: &AppHandle) -> MenuBarSnapshot {
     payload
 }
 
-/// 첫 실행 때 알림 권한이 아직 결정되지 않았으면(`Prompt`) 요청한다. 이미 허용·거부됐으면
-/// 다시 묻지 않는다.
-fn request_notification_permission_if_needed(app: &AppHandle) {
-    let notifier = app.notification();
-    match notifier.permission_state() {
-        Ok(PermissionState::Granted) | Ok(PermissionState::Denied) => {}
-        _ => {
-            if let Err(error) = notifier.request_permission() {
-                eprintln!("알림 권한을 요청할 수 없습니다: {error}");
-            }
-        }
+/// 첫 실행 때 안내 알림을 한 번 보낸다. 데스크톱 알림 플러그인의 권한 확인·요청은 항상
+/// 허용으로 답하는 빈 함수라, macOS 허용 창은 첫 알림을 보낼 때 뜨고 그 알림은 버려진다.
+/// 실제 퇴근 알림 대신 이 안내 알림이 버려지도록 앱을 띄우자마자 보낸다.
+fn send_notification_intro_once(app: &AppHandle) {
+    let Ok(mut prefs) = load_prefs(app) else {
+        return;
+    };
+    if prefs.notification_intro_sent {
+        return;
+    }
+    if let Err(error) = app
+        .notification()
+        .builder()
+        .title("아마란스 근무시간 계산기")
+        .body("메뉴 바에서 퇴근 시간을 알려 드릴게요.")
+        .show()
+    {
+        eprintln!("안내 알림을 보낼 수 없습니다: {error}");
+        return;
+    }
+    prefs.notification_intro_sent = true;
+    if let Err(error) = save_prefs(app, &prefs) {
+        eprintln!("알림 안내 기록을 저장할 수 없습니다: {error}");
     }
 }
 
 /// 배경 갱신기를 띄운다. `setup`에서 한 번만 부른다. 앱 상태(`SnapshotState`)를 등록하고,
-/// 조회(5분)·틱(30초) 루프를 각각 띄운 뒤, 알림 권한이 아직 없으면 요청한다.
+/// 첫 실행이면 안내 알림으로 macOS 알림 허용 창을 먼저 띄우고, 조회(5분)·틱(30초) 루프를 각각 띄운다.
 pub fn spawn(app: AppHandle) {
     app.manage(SnapshotState::default());
-    request_notification_permission_if_needed(&app);
+    send_notification_intro_once(&app);
 
     let fetch_app = app.clone();
     tauri::async_runtime::spawn(async move {

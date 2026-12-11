@@ -104,6 +104,7 @@ export interface AppPrefs {
   notifyMonth: boolean;
   launchAtLogin: boolean;
   sentNotifications: SentNotification[];
+  notificationIntroSent: boolean;
 }
 
 export interface UpdateInfo {

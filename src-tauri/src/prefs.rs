@@ -30,6 +30,9 @@ pub struct AppPrefs {
     pub launch_at_login: bool,
     /// 오늘 이미 보낸 알림 기록(날짜·종류). 중복 전송을 막는 데 씁니다.
     pub sent_notifications: Vec<SentNotification>,
+    /// 첫 실행 안내 알림을 보냈는지. macOS 는 첫 알림을 보낼 때 허용 창을 띄우고 그 알림은
+    /// 버리므로, 안내 알림으로 허용 창을 미리 띄워 실제 퇴근 알림을 잃지 않게 합니다.
+    pub notification_intro_sent: bool,
 }
 
 impl Default for AppPrefs {
@@ -41,6 +44,7 @@ impl Default for AppPrefs {
             notify_month: true,
             launch_at_login: false,
             sent_notifications: Vec::new(),
+            notification_intro_sent: false,
         }
     }
 }
