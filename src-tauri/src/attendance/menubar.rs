@@ -5,7 +5,7 @@
 
 use crate::attendance::{
     calc::analyze,
-    model::{Analysis, DayKind, DayRow, ItemRule, RawRow, Report, Summary},
+    model::{Analysis, DayKind, DayRow, ItemRule, RawRow, Report},
     rules::{norm, resolve},
     time::{fmt_clock, parse_hm},
     today::plan_today,
