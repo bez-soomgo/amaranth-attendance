@@ -112,15 +112,16 @@ fn recognized_arrival(arrival_min: i32) -> i32 {
 
 /// 아직 퇴근하지 않은 오늘의 "지금까지 일한 시간".
 ///
-/// 주의(의도적으로 `calc.rs`와 다른 부분): `calc.rs`는 완료된 하루에서 퇴근 시각이 14:00을
-/// 넘으면 점심 휴게 60분을 차감한다. 하지만 아직 퇴근하지 않은 상태에서는 실제로 휴게를
-/// 썼는지 알 수 없어, 경과 시간을 그대로 보여주고 휴게 가정은 `leave_at`(8시간 선이 언제인지)
-/// 계산에서만 반영한다. 이렇게 해야 "출근 10:55 · 지금 18:00 → 7시간 5분 근무" 처럼 경과
-/// 시간과 화면 숫자가 어긋나지 않는다.
+/// `calc.rs`와 같은 규칙: 지금(`now_min`)이 14:00을 넘으면 점심 휴게 60분을 차감한다 —
+/// `leave_at_min`이 같은 기준으로 8시간 선을 60분 뒤로 미는 것과 짝이 맞아야, 일하는 동안
+/// 항상 `workedMin + remainingMin == 480`(또는 보너스 포함 시 그만큼 더)이 성립한다. 예:
+/// 출근 10:55 · 지금 18:00 → 경과 425분 − 휴게 60분 = 365분(퇴근선 19:55, 남은 115분,
+/// 365+115=480).
 fn live_worked_min(recognized_min: i32, now_min: i32, bonus: bool) -> i32 {
     let elapsed = (now_min - recognized_min).max(0);
+    let break_min = if now_min > BREAK_START_MIN { BREAK_MIN } else { 0 };
     let bonus_credit = if bonus { BONUS_MIN } else { 0 };
-    elapsed + bonus_credit
+    (elapsed - break_min).max(0) + bonus_credit
 }
 
 /// 오늘의 8시간 선(퇴근 가능 시각, 분). 반가산 항목이면 실제로 채워야 할 시간이 4시간뿐이므로
@@ -475,13 +476,26 @@ mod tests {
     }
 
     #[test]
-    fn arrival_10_55_now_18_00_gives_seven_hours_five_minutes_worked() {
+    fn arrival_10_55_now_18_00_deducts_the_lunch_break_from_worked_time() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
-        let state = build_state(&[], &[], &BTreeMap::new(), today, 1080, Some(10 * 60 + 55), false);
-        assert_eq!(state.worked_min, Some(425));
+        let state = build_state(&[], &[], &BTreeMap::new(), today, 18 * 60, Some(10 * 60 + 55), false);
+        assert_eq!(state.worked_min, Some(365));
         assert_eq!(state.leave_at.as_deref(), Some("19:55"));
         assert_eq!(state.remaining_min, Some(115));
         assert_eq!(state.title, "1시간 55분 남음");
+        // 일하는 동안은 worked + remaining == 480(목표)이 항상 성립해야 한다.
+        assert_eq!(state.worked_min.unwrap() + state.remaining_min.unwrap(), 480);
+    }
+
+    #[test]
+    fn arrival_10_55_now_19_10_matches_the_reference_screenshot() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        let state = build_state(&[], &[], &BTreeMap::new(), today, 19 * 60 + 10, Some(10 * 60 + 55), false);
+        assert_eq!(state.worked_min, Some(435));
+        assert_eq!(state.leave_at.as_deref(), Some("19:55"));
+        assert_eq!(state.remaining_min, Some(45));
+        assert_eq!(state.title, "45분 남음");
+        assert_eq!(state.worked_min.unwrap() + state.remaining_min.unwrap(), 480);
     }
 
     #[test]
