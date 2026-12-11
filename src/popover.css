@@ -1,0 +1,235 @@
+:root {
+  --bg-outer: transparent;
+  --panel-bg: #23252b;
+  --panel-border: rgba(255, 255, 255, 0.08);
+  --text: #eef0f3;
+  --muted: #9a9ea8;
+  --accent: #7c5cff;
+  --accent-soft: rgba(124, 92, 255, 0.16);
+  --track: #34363d;
+  --bar: #4b4f58;
+  --dashed: rgba(255, 255, 255, 0.32);
+  --divider: rgba(255, 255, 255, 0.09);
+  --danger: #ff8080;
+  --radius: 12px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --panel-bg: #ffffff;
+    --panel-border: rgba(0, 0, 0, 0.08);
+    --text: #202b3c;
+    --muted: #70798c;
+    --accent: #6c4cf5;
+    --accent-soft: rgba(108, 76, 245, 0.12);
+    --track: #eceef3;
+    --bar: #c7cbd6;
+    --dashed: rgba(0, 0, 0, 0.25);
+    --divider: rgba(0, 0, 0, 0.08);
+    --danger: #d64545;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-outer);
+  overflow: hidden;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  font-size: 13px;
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+#app { height: 100vh; }
+
+.popover {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.popover-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 18px 6px;
+}
+
+.eyebrow {
+  margin: 0 0 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.today-metric {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.today-metric strong { font-size: 28px; letter-spacing: -0.02em; }
+.today-metric span { color: var(--muted); font-size: 14px; }
+
+.progress-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--track);
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 240ms ease;
+}
+
+.today-detail {
+  margin: 0 0 16px;
+  color: var(--text);
+}
+.today-detail .muted { color: var(--muted); }
+
+.divider { border: none; border-top: 1px solid var(--divider); margin: 0 0 14px; }
+
+.summary-rows { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+.summary-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.summary-row .label { color: var(--muted); }
+.summary-row .value { font-weight: 700; white-space: nowrap; }
+
+.recent-section { border-top: 1px solid var(--divider); padding-top: 12px; }
+.recent-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 2px 0;
+  text-align: left;
+  color: var(--text);
+  font-weight: 600;
+}
+.recent-header .chevron { display: inline-block; transition: transform 160ms ease; color: var(--muted); }
+.recent-header[aria-expanded="true"] .chevron { transform: rotate(0deg); }
+.recent-header[aria-expanded="false"] .chevron { transform: rotate(-90deg); }
+
+.recent-subtitle {
+  margin: 8px 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+  min-height: 15px;
+}
+
+.recent-chart { display: block; width: 100%; height: auto; }
+.recent-bar { fill: var(--bar); }
+.recent-bar.today { fill: var(--accent); }
+.recent-bar:hover, .recent-bar.today:hover { opacity: 0.85; }
+.recent-dashed { stroke: var(--dashed); stroke-width: 1; stroke-dasharray: 3 3; }
+.recent-zero { fill: var(--muted); }
+.recent-label { fill: var(--muted); font-size: 9px; }
+.recent-label.today { fill: var(--accent); }
+
+.state-message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 220px;
+  text-align: center;
+  padding: 12px;
+}
+.state-message p { margin: 0; color: var(--muted); }
+.state-message .primary-button { margin-top: 2px; }
+
+.primary-button, .secondary-button {
+  border-radius: 8px;
+  padding: 8px 14px;
+  border: 1px solid transparent;
+  font-weight: 600;
+}
+.primary-button { background: var(--accent); color: #fff; }
+.primary-button:hover { filter: brightness(1.08); }
+.secondary-button { background: transparent; border-color: var(--panel-border); color: var(--text); }
+.secondary-button:hover { background: var(--accent-soft); }
+
+.update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.error-banner {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 128, 128, 0.12);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--divider);
+}
+.footer .icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+}
+.footer .icon-button:hover { background: var(--accent-soft); color: var(--text); }
+.footer .refresh-label { color: var(--muted); font-size: 12px; }
+.footer .spacer { flex: 1; }
+
+.settings-panel {
+  border-top: 1px solid var(--divider);
+  padding: 14px 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.settings-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.settings-row label.check { display: flex; align-items: center; gap: 8px; }
+.settings-row input[type="number"] {
+  width: 52px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--panel-border);
+  background: transparent;
+  color: var(--text);
+}
+.settings-actions { display: flex; gap: 8px; margin-top: 2px; }
+.settings-actions .secondary-button, .settings-actions .primary-button { flex: 1; text-align: center; }

@@ -53,3 +53,60 @@ export interface TodayPlan {
   alreadyMet: boolean;
   halfDayNotice: boolean;
 }
+
+// --- 메뉴 바·팝오버 (attendance::menubar / top-level menubar) ---
+
+export type RecentKind = "work" | "leave" | "inProgress" | "incomplete" | "excluded" | "off";
+
+export interface RecentDay {
+  date: string;
+  weekday: string;
+  minutes: number;
+  kind: RecentKind;
+  inTime: string | null;
+  outTime: string | null;
+}
+
+export interface MenuBarState {
+  title: string;
+  arrival: string | null;
+  workedMin: number | null;
+  targetMin: number;
+  leaveAt: string | null;
+  remainingMin: number | null;
+  monthDiffMin: number | null;
+  ifLeaveNowDiffMin: number | null;
+  remainingWorkDays: number | null;
+  dailyTargetMin: number | null;
+  monthLeaveAt: string | null;
+  recent: RecentDay[];
+  needsRules: boolean;
+  error: string | null;
+}
+
+export interface MenuBarSnapshot {
+  title: string;
+  state: MenuBarState;
+  lastFetchedAt: string | null;
+  loginRequired: boolean;
+  error: string | null;
+}
+
+export interface SentNotification {
+  date: string;
+  kind: string;
+}
+
+export interface AppPrefs {
+  notifyBefore: boolean;
+  notifyBeforeMin: number;
+  notifyLeave: boolean;
+  notifyMonth: boolean;
+  launchAtLogin: boolean;
+  sentNotifications: SentNotification[];
+}
+
+export interface UpdateInfo {
+  version: string;
+  notes: string | null;
+}

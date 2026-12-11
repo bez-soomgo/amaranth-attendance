@@ -3,6 +3,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { downloadDir } from "@tauri-apps/api/path";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type { Analysis, DayRow, ItemRule, Report, Summary, TodayPlan } from "./types";
+import { formatKorean } from "./format";
 
 const app = document.querySelector<HTMLElement>("#app")!;
 const ruleOptions: Array<{ value: ItemRule; label: string }> = [
@@ -126,12 +127,6 @@ function formatHm(minutes: number): string {
   const sign = minutes < 0 ? "-" : "";
   const absolute = Math.abs(minutes);
   return `${sign}${Math.floor(absolute / 60)}:${String(absolute % 60).padStart(2, "0")}`;
-}
-
-function formatKorean(minutes: number): string {
-  const sign = minutes < 0 ? "−" : "";
-  const absolute = Math.abs(minutes);
-  return `${sign}${Math.floor(absolute / 60)}시간 ${absolute % 60}분`;
 }
 
 function durationCell(minutes: number | null): string {

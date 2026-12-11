@@ -1,6 +1,8 @@
 import { defineConfig } from "vite";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
+// @ts-expect-error type error without @types/node package
+import { resolve } from "node:path";
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
@@ -25,6 +27,17 @@ export default defineConfig(() => ({
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
       ignored: ["**/src-tauri/**"],
+    },
+  },
+  // 메인 창(index.html)과 메뉴 바 팝오버(popover.html)를 각각 빌드 입력으로 지정합니다.
+  build: {
+    rollupOptions: {
+      input: {
+        // @ts-expect-error type error without @types/node package (import.meta.dirname)
+        main: resolve(import.meta.dirname, "index.html"),
+        // @ts-expect-error type error without @types/node package (import.meta.dirname)
+        popover: resolve(import.meta.dirname, "popover.html"),
+      },
     },
   },
 }));
