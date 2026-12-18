@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { formatDurationKorean } from "./format";
+import { formatDays, formatDurationKorean } from "./format";
 import type { AppPrefs, MenuBarSnapshot, MenuBarState, RecentDay, UpdateInfo } from "./types";
 
 const app = document.querySelector<HTMLElement>("#app")!;
@@ -64,7 +64,10 @@ function detailRow(state: MenuBarState): string {
   if (state.arrival === null) {
     return `<p class="today-detail muted">${escapeHtml(state.title)}</p>`;
   }
-  return `<p class="today-detail">출근 ${escapeHtml(state.arrival)} · 퇴근 ${escapeHtml(state.leaveAt ?? "-")}${remainingSuffix(state)}</p>`;
+  const detail = `<p class="today-detail">출근 ${escapeHtml(state.arrival)} · 퇴근 ${escapeHtml(state.leaveAt ?? "-")}${remainingSuffix(state)}</p>`;
+  if (state.coreNotice === null) return detail;
+  const late = state.coreNotice.includes("지각") ? " core-notice-late" : "";
+  return `${detail}<p class="core-notice${late}">${escapeHtml(state.coreNotice)}</p>`;
 }
 
 /** 월 과부족(분)을 "3시간 10분 부족" / "…초과" / "0분"으로 보여준다. */
@@ -81,11 +84,17 @@ function dailyTargetText(state: MenuBarState): string {
   return formatDurationKorean(state.dailyTargetMin);
 }
 
-function summaryRows(state: MenuBarState): string {
+function annualRow(annualRemaining: number | null): string {
+  if (annualRemaining === null) return "";
+  return `<div class="summary-row"><span class="label">잔여 연차</span><span class="value">${escapeHtml(formatDays(annualRemaining))}</span></div>`;
+}
+
+function summaryRows(state: MenuBarState, annualRemaining: number | null): string {
   return `<div class="summary-rows">
     <div class="summary-row"><span class="label">이번 달 (어제 기준)</span><span class="value">${escapeHtml(diffRowText(state.monthDiffMin))}</span></div>
     <div class="summary-row"><span class="label">지금 퇴근 시</span><span class="value">${escapeHtml(diffRowText(state.ifLeaveNowDiffMin))}</span></div>
     <div class="summary-row"><span class="label">하루 목표 (남은 ${state.remainingWorkDays ?? 0}일)</span><span class="value">${escapeHtml(dailyTargetText(state))}</span></div>
+    ${annualRow(annualRemaining)}
   </div>`;
 }
 
@@ -177,7 +186,7 @@ function updateBanner(): string {
   </div>`;
 }
 
-function dashboard(state: MenuBarState): string {
+function dashboard(state: MenuBarState, annualRemaining: number | null): string {
   const workedText = state.workedMin === null ? "-" : formatDurationKorean(state.workedMin);
   const targetText = formatDurationKorean(state.targetMin);
   const percent = state.workedMin === null ? 0 : Math.max(0, Math.min(100, (state.workedMin / state.targetMin) * 100));
@@ -187,7 +196,7 @@ function dashboard(state: MenuBarState): string {
     <div class="progress-track"><div class="progress-fill" style="width: ${percent.toFixed(1)}%"></div></div>
     ${detailRow(state)}
     <hr class="divider" />
-    ${summaryRows(state)}
+    ${summaryRows(state, annualRemaining)}
     ${recentSection(state)}`;
 }
 
@@ -210,7 +219,7 @@ function popoverBody(): string {
       <button class="primary-button" id="popover-open-main" type="button">앱 열기</button>
     </div></div>`;
   }
-  return `<div class="popover-body">${dashboard(snapshot.state)}</div>`;
+  return `<div class="popover-body">${dashboard(snapshot.state, snapshot.annualRemaining)}</div>`;
 }
 
 function footer(): string {

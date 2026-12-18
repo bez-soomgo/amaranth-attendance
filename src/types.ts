@@ -52,6 +52,8 @@ export interface TodayPlan {
   breakApplied: boolean;
   alreadyMet: boolean;
   halfDayNotice: boolean;
+  coreHold: boolean;
+  coreLate: boolean;
 }
 
 // --- 메뉴 바·팝오버 (attendance::menubar / top-level menubar) ---
@@ -79,6 +81,8 @@ export interface MenuBarState {
   remainingWorkDays: number | null;
   dailyTargetMin: number | null;
   monthLeaveAt: string | null;
+  monthCoreHold: boolean;
+  coreNotice: string | null;
   recent: RecentDay[];
   needsRules: boolean;
   error: string | null;
@@ -90,6 +94,7 @@ export interface MenuBarSnapshot {
   lastFetchedAt: string | null;
   loginRequired: boolean;
   error: string | null;
+  annualRemaining: number | null;
 }
 
 export interface SentNotification {
@@ -110,4 +115,38 @@ export interface AppPrefs {
 export interface UpdateInfo {
   version: string;
   notes: string | null;
+}
+
+// --- 휴가 현황 (attendance::leave) ---
+
+export interface AnnualSummary {
+  granted: number;
+  used: number;
+  remaining: number;
+  pending: number;
+}
+
+export interface WelfareUsage {
+  kind: string;
+  days: number;
+  count: number;
+}
+
+export interface LeaveEntry {
+  from: string;
+  to: string;
+  kind: string;
+  link: "annual" | "welfare";
+  days: number;
+  pending: boolean;
+  upcoming: boolean;
+}
+
+export interface LeaveStatus {
+  periodStart: string;
+  periodEnd: string;
+  isCurrent: boolean;
+  annual: AnnualSummary;
+  welfare: WelfareUsage[];
+  history: LeaveEntry[];
 }

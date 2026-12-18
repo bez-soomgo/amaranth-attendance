@@ -107,6 +107,10 @@ pub struct TodayPlan {
     pub break_applied: bool,
     pub already_met: bool,
     pub half_day_notice: bool,
+    /// 코어 근무 규칙(16:00 이전 퇴근 불가)으로 퇴근 시각이 16:00으로 올라갔으면 true.
+    pub core_hold: bool,
+    /// 일반 근무일에 11:00 이후 출근해 코어 근무 시간에 지각했으면 true.
+    pub core_late: bool,
 }
 
 #[cfg(test)]

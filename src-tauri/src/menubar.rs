@@ -36,6 +36,8 @@ const LOGIN_REQUIRED_TITLE: &str = "로그인 필요";
 
 const FETCH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const TICK_INTERVAL: Duration = Duration::from_secs(30);
+/// 잔여 연차는 하루에 몇 번 바뀌지 않으므로 이 간격보다 자주 받지 않는다(수동 새로고침은 예외).
+const ANNUAL_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// 백그라운드 조회가 채우는 값. 계산(`build_state`)은 틱마다 "지금"과 함께 다시 하므로, 여기엔
 /// 그 계산의 입력만 둔다.
@@ -49,6 +51,10 @@ struct Snapshot {
     custom: BTreeMap<String, ItemRule>,
     arrival: Option<i32>,
     bonus: bool,
+    /// 이번 휴가 연도의 잔여 연차(일). 조회에 실패했거나 아직 받지 못했으면 None.
+    annual_remaining: Option<f64>,
+    /// 잔여 연차를 마지막으로 받는 데 성공한 시각. 1시간 간격 판단에 쓴다.
+    annual_fetched_at: Option<DateTime<Local>>,
     last_fetched_at: Option<DateTime<Local>>,
     login_required: bool,
     error: Option<String>,
@@ -82,6 +88,8 @@ pub struct MenuBarSnapshot {
     pub last_fetched_at: Option<String>,
     pub login_required: bool,
     pub error: Option<String>,
+    /// 잔여 연차(일). 조회에 실패했거나 아직 받지 못했으면 `null`.
+    pub annual_remaining: Option<f64>,
 }
 
 fn snapshot_payload(snapshot: &Snapshot) -> MenuBarSnapshot {
@@ -108,6 +116,7 @@ fn snapshot_payload(snapshot: &Snapshot) -> MenuBarSnapshot {
         last_fetched_at: snapshot.last_fetched_at.map(|time| time.to_rfc3339()),
         login_required: snapshot.login_required,
         error: snapshot.error.clone(),
+        annual_remaining: snapshot.annual_remaining,
     }
 }
 
@@ -127,7 +136,7 @@ fn today_arrival_and_bonus(analysis: &Analysis, fallback_arrival: Option<i32>) -
 /// 이번 달 출결 + 오늘 출근 기록을 받아 스냅숏을 갱신한다. 달이 바뀌었으면 지난달 행도 받는다.
 /// 로그인이 필요하거나 조회에 실패해도 기존 스냅숏(마지막으로 성공한 값)은 그대로 두고
 /// `login_required`/`error`만 갱신한다 — 트레이 제목이 갑자기 비지 않도록 하기 위해서다.
-async fn fetch_once(app: &AppHandle) {
+async fn fetch_once(app: &AppHandle, manual: bool) {
     let today = Local::now().date_naive();
     let this_month = today.with_day(1).expect("1일은 항상 있다");
     let custom = match rules_path(app) {
@@ -159,6 +168,7 @@ async fn fetch_once(app: &AppHandle) {
             if need_prev {
                 fetch_prev_month(app, this_month).await;
             }
+            fetch_annual_remaining(app, today, manual).await;
         }
         Err(GroupwareError::LoginRequired { .. }) => {
             with_snapshot(app, |snapshot| snapshot.login_required = true);
@@ -170,6 +180,28 @@ async fn fetch_once(app: &AppHandle) {
             });
         }
     }
+}
+
+/// 잔여 연차를 받아 스냅숏에 둔다. 마지막 성공 뒤 1시간이 안 지났으면(수동 새로고침 제외) 건너뛴다.
+/// 실패하면 잔여 연차를 None으로 두고 다음 조회 때 다시 시도한다 — 출결 표시에는 영향을 주지 않는다.
+async fn fetch_annual_remaining(app: &AppHandle, today: NaiveDate, manual: bool) {
+    let fresh = read_snapshot(app, |snapshot| {
+        snapshot.annual_remaining.is_some()
+            && snapshot.annual_fetched_at.is_some_and(|fetched| {
+                Local::now()
+                    .signed_duration_since(fetched)
+                    .to_std()
+                    .is_ok_and(|elapsed| elapsed < ANNUAL_INTERVAL)
+            })
+    });
+    if fresh && !manual {
+        return;
+    }
+    let remaining = groupware::fetch_annual_remaining(app, today).await.ok();
+    with_snapshot(app, |snapshot| {
+        snapshot.annual_remaining = remaining;
+        snapshot.annual_fetched_at = remaining.map(|_| Local::now());
+    });
 }
 
 /// 지난달(완료된 달) 출결 행을 받아 캐시한다. 실패해도 기존 캐시를 그대로 두고 조용히 넘어간다
@@ -293,7 +325,7 @@ pub fn spawn(app: AppHandle) {
     let fetch_app = app.clone();
     tauri::async_runtime::spawn(async move {
         loop {
-            fetch_once(&fetch_app).await;
+            fetch_once(&fetch_app, false).await;
             tokio::time::sleep(FETCH_INTERVAL).await;
         }
     });
@@ -314,7 +346,7 @@ pub fn menubar_state(app: AppHandle) -> MenuBarSnapshot {
 /// 팝오버의 ↻ 버튼. 지금 바로 조회하고 트레이·팝오버를 갱신한 뒤 그 결과를 돌려준다.
 #[tauri::command]
 pub async fn menubar_refresh(app: AppHandle) -> MenuBarSnapshot {
-    fetch_once(&app).await;
+    fetch_once(&app, true).await;
     tick_once(&app).await
 }
 

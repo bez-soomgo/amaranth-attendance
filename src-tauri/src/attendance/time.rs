@@ -1,3 +1,8 @@
+/// 코어 근무 시간 시작(11:00, 분).
+pub const CORE_START_MIN: i32 = 660;
+/// 코어 근무 시간 종료(16:00, 분).
+pub const CORE_END_MIN: i32 = 960;
+
 pub fn parse_hm(value: &str) -> Option<i32> {
     let value = value.trim();
     let parts = value.split(':').collect::<Vec<_>>();

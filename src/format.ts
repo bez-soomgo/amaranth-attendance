@@ -15,3 +15,8 @@ export function formatDurationKorean(minutes: number): string {
   if (rest === 0) return `${sign}${hours}시간`;
   return `${sign}${hours}시간 ${rest}분`;
 }
+
+/** 일수를 "11일", "0.5일"처럼 보여 줍니다. */
+export function formatDays(days: number): string {
+  return `${Number.isInteger(days) ? days : Number(days.toFixed(2))}일`;
+}

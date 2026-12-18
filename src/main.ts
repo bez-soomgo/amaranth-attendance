@@ -1,9 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { downloadDir } from "@tauri-apps/api/path";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import type { Analysis, DayRow, ItemRule, Report, Summary, TodayPlan } from "./types";
-import { formatKorean } from "./format";
+import type { Analysis, DayRow, ItemRule, LeaveEntry, LeaveStatus, Report, Summary, TodayPlan } from "./types";
+import { formatDays, formatKorean } from "./format";
 
 const app = document.querySelector<HTMLElement>("#app")!;
 const ruleOptions: Array<{ value: ItemRule; label: string }> = [
@@ -47,12 +45,14 @@ type GroupwareError =
   | { code: "loginRequired"; windowOpen: boolean }
   | { code: "failed"; message: string };
 
-let currentPath: string | null = null;
-let source: "file" | "groupware" | null = null;
+let source: "groupware" | null = null;
 let selectedMonth = currentMonth();
 let loginPoll: number | null = null;
-let fetchInFlight = false;
+const fetchesInFlight = new Set<() => Promise<void>>();
 let loginFailures = 0;
+let view: "work" | "leave" = "work";
+let leaveStatus: LeaveStatus | null = null;
+let leaveBase: string | null = null;
 let report: Report | null = null;
 let unknownItems: string[] = [];
 let storedRules: Record<string, ItemRule> = {};
@@ -210,18 +210,11 @@ function clubPreviewText(): string {
   return lines.join("\n");
 }
 
-function renderDropZone(): string {
-  return `<section class="drop-zone" id="drop-zone" aria-label="엑셀 파일 놓기">
-    <span class="drop-icon" aria-hidden="true">⇧</span>
-    <span>detailGrid_excel_*.xlsx 파일을 여기로 끌어다 놓으세요</span>
-  </section>`;
-}
-
 function renderEmpty(): string {
   return `<section class="empty-state">
     <div class="empty-mark" aria-hidden="true">근태</div>
     <h2>월별 근무시간을 계산하세요</h2>
-    <p>그룹웨어에서 이번 달 출결을 바로 불러오거나, 아마란스에서 내려받은 출결 상세 엑셀 파일을 열거나 끌어다 놓으세요.</p>
+    <p>그룹웨어에서 이번 달 출결을 바로 불러와 계산합니다.</p>
   </section>`;
 }
 
@@ -289,13 +282,11 @@ function renderReport(report: Report): string {
     </tr>`;
   }).join("");
   const isCurrentMonth = selectedMonth === currentMonth();
-  const titleHtml = source === "groupware"
-    ? `<div class="month-heading">
+  const titleHtml = `<div class="month-heading">
         <button class="secondary" id="month-prev" type="button">‹ 이전 달</button>
         <h2>${escapeHtml(report.period)} 근무시간</h2>
         <button class="secondary" id="month-next" type="button" ${isCurrentMonth ? "disabled" : ""}>다음 달 ›</button>
-      </div>`
-    : `<h2>${escapeHtml(report.period)} 근무시간</h2>`;
+      </div>`;
   const tableSection = report.rows.length === 0
     ? `<section class="table-card empty-table" aria-label="일별 근무시간">
         <p>${escapeHtml(isCurrentMonth
@@ -310,10 +301,10 @@ function renderReport(report: Report): string {
           </tbody>
         </table></div>
       </section>`;
-  const showTodayPanel = source !== "groupware" || isCurrentMonth;
+  const showTodayPanel = isCurrentMonth;
   return `<section class="report-section">
     <div class="report-heading">
-      <div><p class="eyebrow">${escapeHtml(source === "groupware" ? "그룹웨어 (로그인한 본인 기록)" : fileName(currentPath))}</p>${titleHtml}</div>
+      <div><p class="eyebrow">그룹웨어 (로그인한 본인 기록)</p>${titleHtml}</div>
       <button class="primary" id="save-button" type="button" ${report.rows.length === 0 ? "disabled" : ""}>엑셀로 저장</button>
     </div>
     ${renderSummary(report.summary)}
@@ -325,6 +316,91 @@ function renderReport(report: Report): string {
         <ul>${report.notes.map((note) => `<li>${escapeHtml(note)}</li>`).join("")}</ul>
       </section>
     </div>
+  </section>`;
+}
+
+/** YYYY-MM-DD 에 `delta`일을 더한 날짜입니다. */
+function shiftDate(date: string, delta: number): string {
+  const [year, month, day] = date.split("-").map(Number);
+  return localDate(new Date(year, month - 1, day + delta));
+}
+
+function leavePeriodText(entry: LeaveEntry): string {
+  return entry.from === entry.to ? entry.from : `${entry.from} ~ ${entry.to}`;
+}
+
+function leaveStateText(entry: LeaveEntry): string {
+  if (entry.pending) return "결재 진행 중";
+  return entry.upcoming ? "예정" : "사용";
+}
+
+function renderLeaveSummary(status: LeaveStatus): string {
+  const { granted, used, remaining, pending } = status.annual;
+  return `<section class="summary-grid" aria-label="연차 요약">
+    <article class="summary-card"><span class="summary-label">부여</span><strong>${escapeHtml(formatDays(granted))}</strong></article>
+    <article class="summary-card"><span class="summary-label">사용</span><strong>${escapeHtml(formatDays(used))}</strong></article>
+    <article class="summary-card positive"><span class="summary-label">잔여</span><strong>${escapeHtml(formatDays(remaining))}</strong></article>
+    <article class="summary-card"><span class="summary-label">결재 진행 중</span><strong>${escapeHtml(formatDays(pending))}</strong></article>
+  </section>`;
+}
+
+function renderWelfare(status: LeaveStatus): string {
+  const body = status.welfare.length === 0
+    ? `<p class="leave-empty">이 기간 사용한 복지휴가가 없습니다</p>`
+    : `<div class="table-scroll"><table class="leave-table">
+        <thead><tr><th>종류</th><th>횟수</th><th>일수</th></tr></thead>
+        <tbody>${status.welfare.map((item) => `<tr>
+          <td>${escapeHtml(item.kind)}</td>
+          <td class="duration">${item.count}회</td>
+          <td class="duration">${escapeHtml(formatDays(item.days))}</td>
+        </tr>`).join("")}</tbody>
+      </table></div>`;
+  return `<section class="table-card leave-section" aria-label="복지휴가 사용">
+    <div class="leave-section-heading"><h3>복지휴가 사용</h3><p>복지휴가는 그룹웨어가 미리 부여하지 않아 사용 내역만 보여 줍니다.</p></div>
+    ${body}
+  </section>`;
+}
+
+function renderLeaveHistory(status: LeaveStatus): string {
+  const body = status.history.length === 0
+    ? `<p class="leave-empty">이 기간 휴가 내역이 없습니다</p>`
+    : `<div class="table-scroll"><table class="leave-table">
+        <thead><tr><th>기간</th><th>종류</th><th>일수</th><th>상태</th></tr></thead>
+        <tbody>${status.history.map((entry) => `<tr class="${entry.upcoming ? "upcoming" : ""}">
+          <td>${escapeHtml(leavePeriodText(entry))}</td>
+          <td>${escapeHtml(entry.kind)}</td>
+          <td class="duration">${escapeHtml(formatDays(entry.days))}</td>
+          <td><span class="state-pill ${entry.pending ? "pending" : entry.upcoming ? "upcoming" : ""}">${escapeHtml(leaveStateText(entry))}</span></td>
+        </tr>`).join("")}</tbody>
+      </table></div>`;
+  return `<section class="table-card leave-section" aria-label="휴가 내역">
+    <div class="leave-section-heading"><h3>휴가 내역</h3></div>
+    ${body}
+  </section>`;
+}
+
+function renderLeave(): string {
+  if (!leaveStatus) {
+    return `<section class="empty-state">
+      <div class="empty-mark" aria-hidden="true">휴가</div>
+      <h2>${loading ? "휴가 현황을 불러오는 중입니다" : "휴가 현황을 불러오지 못했습니다"}</h2>
+      ${loading ? "" : `<button class="primary" id="leave-reload" type="button">다시 불러오기</button>`}
+    </section>`;
+  }
+  const status = leaveStatus;
+  return `<section class="report-section">
+    <div class="report-heading">
+      <div><p class="eyebrow">그룹웨어 (로그인한 본인 기록)</p>
+        <div class="month-heading">
+          <button class="secondary" id="leave-prev" type="button" ${loading ? "disabled" : ""}>‹ 이전</button>
+          <h2>연차 연도 ${escapeHtml(status.periodStart)} ~ ${escapeHtml(status.periodEnd)}</h2>
+          <button class="secondary" id="leave-next" type="button" ${loading || status.isCurrent ? "disabled" : ""}>다음 ›</button>
+        </div>
+      </div>
+    </div>
+    ${renderLeaveSummary(status)}
+    ${renderWelfare(status)}
+    ${renderLeaveHistory(status)}
   </section>`;
 }
 
@@ -357,11 +433,20 @@ function renderTodayPanel(report: Report): string {
 }
 
 function renderTodayPlan(plan: TodayPlan): string {
-  const result = plan.alreadyMet
-    ? `<strong>이미 기준을 충족했습니다 (오늘 추가 근무 불필요)</strong>`
-    : `<strong>퇴근 목표 ${escapeHtml(plan.leaveAt ?? "")}</strong>
+  let result: string;
+  if (plan.alreadyMet && plan.coreHold) {
+    result = `<strong>퇴근 목표 ${escapeHtml(plan.leaveAt ?? "16:00")}</strong>
+      <span>이번 달 기준은 채웠지만 코어 근무 시간(11–16시)이라 16:00까지 근무</span>`;
+  } else if (plan.alreadyMet) {
+    result = `<strong>이미 기준을 충족했습니다 (오늘 추가 근무 불필요)</strong>`;
+  } else {
+    result = `<strong>퇴근 목표 ${escapeHtml(plan.leaveAt ?? "")}${plan.coreHold ? " (코어 근무 종료 시각)" : ""}</strong>
       <span>(인정출근 ${escapeHtml(plan.recognizedIn)}, 필요 실근무 ${escapeHtml(formatKorean(plan.workNeededMin))}${plan.breakApplied ? ", 휴게 1시간 포함" : ""})</span>`;
-  return `<div class="today-result" role="status">${result}${plan.halfDayNotice ? `<p>반차일은 14:00 이전에 퇴근하면 휴게 1시간이 차감되지 않습니다.</p>` : ""}</div>`;
+  }
+  const coreWarning = plan.coreLate
+    ? `<p class="core-warning">11:00 이후 출근 — 코어 근무 시간(11–16시) 지각</p>`
+    : "";
+  return `<div class="today-result" role="status">${result}${coreWarning}${plan.halfDayNotice ? `<p>반차일은 14:00 이전에 퇴근하면 휴게 1시간이 차감되지 않습니다.</p>` : ""}</div>`;
 }
 
 /** 복지휴가(Day Off 제외)만 시작/종료시간(종일·오전·오후) 선택을 보여줍니다. */
@@ -531,14 +616,16 @@ function render(): void {
         <button class="primary" id="groupware-button" type="button">그룹웨어에서 불러오기</button>
         <button class="secondary" id="draft-button" type="button">기안 작성</button>
         <button class="secondary" id="credentials-button" type="button">자동 로그인 설정</button>
-        <button class="secondary" id="open-button" type="button">엑셀 파일 열기</button>
         <button class="secondary" id="rules-button" type="button">규칙 설정</button>
       </nav>
     </header>
+    <nav class="view-tabs" aria-label="보기 전환">
+      <button class="view-tab ${view === "work" ? "active" : ""}" id="view-work" type="button" aria-pressed="${view === "work"}">근무시간</button>
+      <button class="view-tab ${view === "leave" ? "active" : ""}" id="view-leave" type="button" aria-pressed="${view === "leave"}">휴가 현황</button>
+    </nav>
     ${banner()}
     ${draftBanner()}
-    ${renderDropZone()}
-    ${report ? renderReport(report) : renderEmpty()}
+    ${view === "leave" ? renderLeave() : report ? renderReport(report) : renderEmpty()}
     ${renderModal()}
     <footer>계산은 이 기기에서만 처리됩니다. 그룹웨어 로그인 세션은 이 기기의 앱 설정 폴더에만 저장됩니다.</footer>
   </div>`;
@@ -603,28 +690,80 @@ function resetResult(message: string): void {
 
 async function loadGroupware(month = currentMonth()): Promise<void> {
   stopLoginPoll();
+  view = "work";
   source = "groupware";
-  currentPath = null;
   selectedMonth = month;
   resetResult(`${monthLabel(month)} 출결을 불러오고 있습니다…`);
-  await fetchGroupware();
+  await fetchWithLogin(fetchGroupwareOnce);
 }
 
-async function fetchGroupware(): Promise<void> {
-  if (fetchInFlight) return;
-  fetchInFlight = true;
+async function loadLeave(baseDate: string | null = null): Promise<void> {
+  stopLoginPoll();
+  view = "leave";
+  leaveBase = baseDate;
+  leaveStatus = null;
+  errorMessage = "";
+  successMessage = "";
+  loading = true;
+  loadingMessage = "휴가 현황을 불러오고 있습니다…";
+  render();
+  await fetchWithLogin(fetchLeaveOnce);
+}
+
+/** 근무시간 ↔ 휴가 현황 전환. 이미 받아 둔 값이 있으면 다시 받지 않습니다. */
+function switchView(next: "work" | "leave"): void {
+  if (view === next) return;
+  stopLoginPoll();
+  loading = false;
+  errorMessage = "";
+  successMessage = "";
+  if (next === "leave") {
+    if (leaveStatus) {
+      view = "leave";
+      render();
+    } else {
+      void loadLeave(leaveBase);
+    }
+    return;
+  }
+  if (report) {
+    view = "work";
+    render();
+  } else {
+    void loadGroupware(selectedMonth);
+  }
+}
+
+/** 같은 조회가 겹쳐 실행되지 않게 하면서 `load`를 실행합니다(로그인 폴링도 같은 경로로 다시 부릅니다). */
+async function fetchWithLogin(load: () => Promise<void>): Promise<void> {
+  if (fetchesInFlight.has(load)) return;
+  fetchesInFlight.add(load);
   try {
-    await fetchGroupwareOnce();
+    await attemptWithLogin(load);
   } finally {
-    fetchInFlight = false;
+    fetchesInFlight.delete(load);
   }
 }
 
 async function fetchGroupwareOnce(): Promise<void> {
+  const analysis = await invoke<Analysis>("fetch_groupware", { month: selectedMonth });
+  stopLoginPoll();
+  applyAnalysis(analysis);
+}
+
+async function fetchLeaveOnce(): Promise<void> {
+  const status = await invoke<LeaveStatus>("fetch_leave_status", { baseDate: leaveBase });
+  stopLoginPoll();
+  loading = false;
+  leaveStatus = status;
+  leaveBase = status.periodStart;
+  if (view === "leave") render();
+}
+
+/** `load`를 실행하고, 그룹웨어 로그인이 필요하면 로그인 창을 열어 2초마다 `load`를 다시 시도합니다. */
+async function attemptWithLogin(load: () => Promise<void>): Promise<void> {
   try {
-    const analysis = await invoke<Analysis>("fetch_groupware", { month: selectedMonth });
-    stopLoginPoll();
-    applyAnalysis(analysis);
+    await load();
   } catch (raw) {
     const error = raw as GroupwareError;
     if (error?.code === "failed" && loginPoll !== null && ++loginFailures < 10) return;
@@ -646,7 +785,7 @@ async function fetchGroupwareOnce(): Promise<void> {
         : "그룹웨어 로그인 창에서 로그인하면 자동으로 불러옵니다… (자동 로그인은 '자동 로그인 설정'에서 설정할 수 있습니다)";
       render();
       loginFailures = 0;
-      loginPoll = window.setInterval(() => void fetchGroupware(), 2000);
+      loginPoll = window.setInterval(() => void fetchWithLogin(load), 2000);
       return;
     }
     setError(raw);
@@ -655,48 +794,10 @@ async function fetchGroupwareOnce(): Promise<void> {
 
 async function reanalyze(): Promise<void> {
   if (source === "groupware") await loadGroupware(selectedMonth);
-  else if (currentPath) await analyzeCurrent(currentPath);
-}
-
-async function analyzeCurrent(path: string): Promise<void> {
-  stopLoginPoll();
-  source = "file";
-  currentPath = path;
-  report = null;
-  unknownItems = [];
-  activeModal = null;
-  todayPlan = null;
-  arrivalValue = "";
-  errorMessage = "";
-  successMessage = "";
-  loading = true;
-  loadingMessage = "엑셀 파일을 분석하고 있습니다…";
-  render();
-  try {
-    applyAnalysis(await invoke<Analysis>("analyze_file", { path }));
-  } catch (error) {
-    setError(error);
-  }
-}
-
-async function chooseFile(): Promise<void> {
-  errorMessage = "";
-  successMessage = "";
-  try {
-    const directory = await downloadDir().catch(() => undefined);
-    const selected = await open({
-      multiple: false,
-      filters: [{ name: "Excel", extensions: ["xlsx"] }],
-      ...(directory ? { defaultPath: directory } : {}),
-    });
-    if (typeof selected === "string") await analyzeCurrent(selected);
-  } catch (error) {
-    setError(error);
-  }
 }
 
 async function saveReport(): Promise<void> {
-  if (!report || report.rows.length === 0 || (source === "file" && !currentPath)) return;
+  if (!report || report.rows.length === 0) return;
   errorMessage = "";
   successMessage = "";
   try {
@@ -705,8 +806,7 @@ async function saveReport(): Promise<void> {
       filters: [{ name: "Excel", extensions: ["xlsx"] }],
     });
     if (!output) return;
-    if (source === "groupware") await invoke("export_groupware_report", { outPath: output, month: selectedMonth });
-    else await invoke("export_report", { path: currentPath, outPath: output });
+    await invoke("export_groupware_report", { outPath: output, month: selectedMonth });
     successMessage = `저장했습니다: ${output}`;
     render();
   } catch (error) {
@@ -1021,7 +1121,15 @@ async function openClubDraft(): Promise<void> {
 }
 
 function bindControls(): void {
-  document.querySelector("#open-button")?.addEventListener("click", () => void chooseFile());
+  document.querySelector("#view-work")?.addEventListener("click", () => switchView("work"));
+  document.querySelector("#view-leave")?.addEventListener("click", () => switchView("leave"));
+  document.querySelector("#leave-reload")?.addEventListener("click", () => void loadLeave(leaveBase));
+  document.querySelector("#leave-prev")?.addEventListener("click", () => {
+    if (leaveStatus) void loadLeave(shiftDate(leaveStatus.periodStart, -1));
+  });
+  document.querySelector("#leave-next")?.addEventListener("click", () => {
+    if (leaveStatus) void loadLeave(shiftDate(leaveStatus.periodEnd, 1));
+  });
   document.querySelector("#groupware-button")?.addEventListener("click", () => void loadGroupware());
   document.querySelector("#credentials-button")?.addEventListener("click", () => void showCredentials());
   document.querySelector("#rules-button")?.addEventListener("click", () => void showRules());
@@ -1137,15 +1245,3 @@ function bindDraftControls(): void {
 
 render();
 void loadGroupware();
-void getCurrentWebview().onDragDropEvent((event) => {
-  if (event.payload.type !== "drop") return;
-  const path = event.payload.paths[0];
-  if (!path) return;
-  if (!path.toLowerCase().endsWith(".xlsx")) {
-    errorMessage = "xlsx 파일만 지원합니다";
-    successMessage = "";
-    render();
-    return;
-  }
-  void analyzeCurrent(path);
-});

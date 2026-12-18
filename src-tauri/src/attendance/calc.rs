@@ -1,18 +1,19 @@
 use crate::attendance::{
     model::{Analysis, DayKind, DayRow, ItemRule, RawRow, Report, Summary},
     rules::{builtin_rule, norm, resolve},
-    time::{fmt_clock, fmt_hm},
+    time::{fmt_clock, fmt_hm, CORE_END_MIN, CORE_START_MIN},
 };
 use chrono::NaiveDate;
 use std::collections::{BTreeMap, HashSet};
 
-const STANDARD_NOTES: [&str; 6] = [
+const STANDARD_NOTES: [&str; 7] = [
     "인정출근: 08:00 이전 출근은 08:00으로 조정",
     "휴게: 퇴근이 14:00 이후면 1시간 차감 (14:00 이전 퇴근은 차감 없음)",
     "4시간 가산: 오전반차·오후반차·생일휴가·단축(명절, 연휴 마지막날)·건강검진 (휴게 차감은 일반 근무와 동일)",
     "연차 또는 출퇴근 기록 없음: 8시간 인정 (근무일 포함)",
     "업무 중 휴게: 근태신청 시간만큼 추가 차감",
     "기준 근무시간: 근무일수 × 8시간",
+    "코어 근무 시간: 일반 근무일(반차·생일휴가·건강검진·단축 제외)은 11:00~16:00 근무 필수 — 11:00 이후 출근하거나 16:00 이전 퇴근하면 '코어타임(11–16시) 미준수' 표시",
 ];
 
 fn time_text(minutes: Option<i32>) -> Option<String> {
@@ -215,6 +216,13 @@ pub fn analyze(rows: &[RawRow], custom: &BTreeMap<String, ItemRule>, today: Naiv
         if is_custom {
             append_note(&mut note, custom_day_note());
         }
+        // 코어 근무: 일반 근무일만 대상. 퇴근이 출근보다 이르면 익일 퇴근(야근)이라 16:00 검사를 통과한다.
+        let overnight = out_min >= 1440;
+        if matches!(rule, ItemRule::General | ItemRule::DeductRequested)
+            && (actual_in_min > CORE_START_MIN || (!overnight && out_min < CORE_END_MIN))
+        {
+            append_note(&mut note, "코어타임(11–16시) 미준수".to_owned());
+        }
         day_rows.push(DayRow {
             date: row.date.format("%Y-%m-%d").to_string(),
             weekday: row.weekday.clone(),
@@ -376,5 +384,33 @@ mod tests {
         let half_day = ready(&[row(2, "오전반차", Some(780), None)], &BTreeMap::new());
         assert_eq!(half_day.in_progress_arrival.as_deref(), Some("13:00"));
         assert!(half_day.in_progress_bonus);
+    }
+
+    #[test]
+    fn core_time_violations_are_noted_only_on_general_work_days() {
+        let rows = [
+            row(1, "", Some(540), Some(1080)),                // 정상
+            row(1, "", Some(690), Some(1200)),                // 11:30 출근
+            row(1, "", Some(540), Some(930)),                 // 15:30 퇴근
+            row(1, "오전반차", Some(780), Some(1080)),        // 가산 — 대상 아님
+            row(1, "", Some(1200), Some(120)),                // 익일 퇴근 — 퇴근 검사 제외, 출근은 늦음
+            row(1, "", Some(600), Some(60)),                  // 익일 퇴근 — 정상
+        ];
+        let report = ready(&rows, &BTreeMap::new());
+        assert_eq!(report.rows[0].note, "");
+        assert_eq!(report.rows[1].note, "코어타임(11–16시) 미준수");
+        assert_eq!(report.rows[2].note, "코어타임(11–16시) 미준수");
+        assert_eq!(report.rows[3].note, "");
+        assert_eq!(report.rows[4].note, "코어타임(11–16시) 미준수");
+        assert_eq!(report.rows[5].note, "");
+        assert!(report.notes.iter().any(|note| note.starts_with("코어 근무 시간")));
+    }
+
+    #[test]
+    fn core_time_note_joins_with_existing_notes() {
+        let mut outing = row(1, "", Some(690), Some(1080));
+        outing.outing_min = Some(30);
+        let report = ready(&[outing], &BTreeMap::new());
+        assert_eq!(report.rows[0].note, "외출 0:30 추가 차감 · 코어타임(11–16시) 미준수");
     }
 }

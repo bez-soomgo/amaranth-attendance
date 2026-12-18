@@ -3,6 +3,10 @@ use crate::attendance::{
         decode_cookie, detail_request, month_range, read_detail_rows, read_session_user,
         read_today_arrival, sign, today_request, DETAIL_PATH, ORIGIN, TODAY_PATH,
     },
+    leave::{
+        annual_leave_request, build_status, leave_history_request, read_annual_leave,
+        read_leave_history, AnnualLeave, LeaveStatus, ANNUAL_LEAVE_PATH, APPLICATION_DETAILS_PATH,
+    },
     model::RawRow,
 };
 use chrono::{Datelike, Local, NaiveDate, Utc};
@@ -274,16 +278,64 @@ pub async fn fetch_rows(app: &AppHandle, month: NaiveDate) -> Result<Vec<RawRow>
     fetch_with_session(app, month).await.map(|(rows, _)| rows)
 }
 
-/// 저장된 세션 → 로그인 창 세션 순으로 시도해 선택한 달의 출결 행을 가져옵니다.
+/// 기준일이 속한 휴가 연도의 연차 현황과 그 기간의 휴가 신청 내역을 가져옵니다.
+pub async fn fetch_leave_status(app: &AppHandle, base: NaiveDate) -> Result<LeaveStatus, GroupwareError> {
+    let (status, _) = with_session(app, move |session| fetch_leave(session, base)).await?;
+    Ok(status)
+}
+
+/// 이번 휴가 연도의 연차 잔여 일수만 가져옵니다(메뉴 바 팝오버용).
+pub async fn fetch_annual_remaining(app: &AppHandle, base: NaiveDate) -> Result<f64, GroupwareError> {
+    let (annual, _) = with_session(app, move |session| fetch_annual(session, base)).await?;
+    Ok(annual.remaining)
+}
+
+async fn fetch_annual(session: Session, base: NaiveDate) -> Result<AnnualLeave, CallError> {
+    let request = annual_leave_request(&session.company_code, &session.emp_code, base);
+    let body = post(&session, ANNUAL_LEAVE_PATH, &request).await?;
+    read_annual_leave(&body).map_err(CallError::Failed)
+}
+
+/// 연차 현황으로 휴가 연도를 알아낸 뒤, 그 연도 전체의 신청 내역을 받아 합칩니다.
+async fn fetch_leave(session: Session, base: NaiveDate) -> Result<LeaveStatus, CallError> {
+    let annual = fetch_annual(session.clone(), base).await?;
+    let request = leave_history_request(
+        &session.company_code,
+        &session.emp_code,
+        annual.period_start,
+        annual.period_end,
+    );
+    let body = post(&session, APPLICATION_DETAILS_PATH, &request).await?;
+    let today = Local::now().date_naive();
+    let history = read_leave_history(&body, today).map_err(CallError::Failed)?;
+    Ok(build_status(annual, history, today))
+}
+
 async fn fetch_with_session(
     app: &AppHandle,
     month: NaiveDate,
 ) -> Result<(Vec<RawRow>, Session), GroupwareError> {
+    with_session(app, move |session| async move {
+        let rows = fetch_detail(&session, month).await?;
+        Ok((rows, session))
+    })
+    .await
+    .map(|((rows, session), _)| (rows, session))
+}
+
+/// 저장된 세션 → 로그인 창 세션 순으로 `call`을 시도합니다. 저장된 세션이 거절되면(Unauthorized) 지우고
+/// 로그인 창 세션으로 넘어가며, 로그인 창 세션이 쓸 만하면 저장하고 창을 닫습니다. 쓸 세션이 없으면
+/// `LoginRequired`입니다. 성공하면 결과와 함께 쓴 세션을 돌려줍니다.
+async fn with_session<T, F, Fut>(app: &AppHandle, call: F) -> Result<(T, Session), GroupwareError>
+where
+    F: Fn(Session) -> Fut,
+    Fut: std::future::Future<Output = Result<T, CallError>>,
+{
     let mut settings = load_settings(app)?;
     let stored = settings.session.clone();
     if let Some(session) = &stored {
-        match fetch_detail(session, month).await {
-            Ok(rows) => return Ok((rows, session.clone())),
+        match call(session.clone()).await {
+            Ok(value) => return Ok((value, session.clone())),
             Err(CallError::Failed(message)) => return Err(failed(message)),
             Err(CallError::Unauthorized) => {
                 settings.session = None;
@@ -299,14 +351,14 @@ async fn fetch_with_session(
     else {
         return Err(GroupwareError::LoginRequired { window_open });
     };
-    match fetch_detail(&session, month).await {
-        Ok(rows) => {
+    match call(session.clone()).await {
+        Ok(value) => {
             settings.session = Some(session.clone());
             save_settings(app, &settings)?;
             if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
                 let _ = window.close();
             }
-            Ok((rows, session))
+            Ok((value, session))
         }
         Err(CallError::Unauthorized) => Err(GroupwareError::LoginRequired { window_open }),
         Err(CallError::Failed(message)) => Err(failed(message)),

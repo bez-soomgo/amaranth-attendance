@@ -230,3 +230,27 @@ https://gwa.soomgo.com/#/HP/HPD0110/HPD0110?MicroModuleCode=eap&docWidth=1035&fo
 ### `selectedKindCode()` 공유
 
 양식 1의 주의사항과 동일하다 — 근태구분 버튼도 자신의 fiber props 에 `value`+`labelText` 를 함께 가지고 있어, `labelText` 가 있는 fiber 는 건너뛰고 그 다음 조상(그룹)에서 선택값을 읽어야 한다.
+
+## 휴가 현황 API
+
+「휴가 현황」 화면과 메뉴 바 잔여 연차가 쓰는 조회 API 두 개(`src-tauri/src/attendance/leave.rs`). 둘 다 `ORIGIN` 으로 POST 하며 기존 조회처럼 서명 헤더를 붙이고, 응답은 `resultCode`(0 이 성공)·`resultMsg`·`resultData` 형태다. 실제 그룹웨어 응답으로 확인했다.
+
+### 1. 연차 현황 `/human/common/annualleave/getAnnualLeaveInfoOfEmployee`
+
+요청: `{"coCd":회사코드,"empCd":사번,"startDate":"YYYYMMDD","endDate":"YYYYMMDD","startTm":"","endTm":""}`. 시작·종료일에 같은 기준일을 넣는다.
+
+- 응답은 **기준일이 속한 휴가 연도**의 현황이다. 휴가 연도는 달력 연도가 아니라 입사일 기준이라 9/22~다음 해 9/21 처럼 걸친다(기준일이 연도 경계를 넘으면 다른 연도가 온다 — 이전 연도는 `시작일-1일`, 다음 연도는 `종료일+1일`을 기준일로 준다).
+- 쓰는 필드(`resultData`): `applyStartDate`·`applyEndDate`(휴가 연도 `YYYYMMDD`), `totalCnt`(부여), `usedCnt`(사용), `unusedCnt`(잔여), `progressCnt`(결재 진행 중). 숫자는 실수(`11.0`)로 오지만 문자열이어도 읽도록 파싱한다.
+
+### 2. 휴가 신청 내역 `/human/common/attendapplication/getApplicationDetails`
+
+요청: `{"coCd":회사코드,"empCdList":[사번],"startDate":"YYYYMMDD","endDate":"YYYYMMDD","approStateList":["0","1","5"],"linkAtCdList":["1010","1110"]}`. 기간은 1번 응답의 휴가 연도 전체를 넣어 건수와 맞춘다. 미래(예정) 휴가도 들어온다.
+
+- 응답 `resultData` 는 **하루 한 행**이다. 여러 날 신청은 같은 `appSq`(신청서 번호)를 공유하므로 `appSq` 로 묶고 `atDt` 의 최소·최대를 기간으로, `ycUseCnt`(1.0·0.5) 합을 일수로 쓴다.
+- 쓰는 필드: `appSq`, `atDt`(해당 일), `linkAtCd`(`1010` 연차 / `1110` 복지휴가), `atCd`·`atCdNm`(종류: 1101 연차, 1102 오전반차, 1103 오후반차, 1012 장기근속휴가, 1013 생일휴가, 1014 건강검진, 1015 리프레쉬, 1016 단축(명절,연마지막날), 1017 포상휴가, 1018 Day Off), `ycUseCnt`, `approState`, `reportCancYn`.
+- `approState`: `0` 진행중, `1` 결재완료, `2` 미상신, `4` 반려, `5` 임시보관. 화면에는 `0`(결재 진행 중 배지)과 `1`만 보이고 `2`·`4`·`5` 는 버린다.
+- **상신취소**는 음수 `ycUseCnt` 행으로 따로 생기고(`cancellationApplication: true`, 양식 「…(상신취소)」), 취소된 **원본 행과 취소 행 모두 `reportCancYn` 이 `"Y"`** 다. 그래서 `reportCancYn == "Y"` 인 행을 전부 제외하면 취소된 신청이 사라진다.
+
+### 복지휴가 잔여는 쓸 수 없다
+
+회사가 복지휴가를 미리 부여하지 않아 복지휴가 잔여 조회 API 는 부여=사용·잔여 0 을 돌려준다. 그래서 호출하지 않고, 복지휴가는 2번 내역에서 종류별 사용 횟수·일수만 집계한다(결재 진행 중인 신청은 아직 쓴 것이 아니라 집계에서 뺀다).

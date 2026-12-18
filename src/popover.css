@@ -104,6 +104,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
   color: var(--text);
 }
 .today-detail .muted { color: var(--muted); }
+.core-notice { margin: -10px 0 16px; font-size: 12px; color: var(--muted); }
+.core-notice-late { color: var(--danger); }
 
 .divider { border: none; border-top: 1px solid var(--divider); margin: 0 0 14px; }
 

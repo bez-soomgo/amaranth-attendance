@@ -9,15 +9,15 @@ use attendance::{
     calc::analyze,
     export::write_report,
     groupware::parse_month,
+    leave::LeaveStatus,
     model::{Analysis, ItemRule, RawRow, Summary, TodayPlan},
-    parse::read_rows,
     rules::{load_rules, norm, save_rules},
     time::{fmt_clock, parse_hm},
     today::plan_today as calculate_today_plan,
 };
 use chrono::{Datelike, Local, NaiveDate};
 use groupware::{GroupwareData, GroupwareError};
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf};
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem},
@@ -76,21 +76,11 @@ pub(crate) fn analyze_groupware_data(
     Ok(analysis)
 }
 
-fn analyze_path(app: &AppHandle, path: &str) -> Result<Analysis, String> {
-    let bytes = fs::read(path).map_err(|error| format!("엑셀 파일을 읽을 수 없습니다: {error}"))?;
-    analyze_rows(app, &read_rows(&bytes)?)
-}
-
 fn write_ready_report(analysis: Analysis, out_path: &str) -> Result<(), String> {
     let Analysis::Ready { report } = analysis else {
         return Err("미지정 근태항목이 있어 저장할 수 없습니다".to_owned());
     };
     write_report(&report, PathBuf::from(out_path).as_path())
-}
-
-#[tauri::command]
-fn analyze_file(app: AppHandle, path: String) -> Result<Analysis, String> {
-    analyze_path(&app, &path)
 }
 
 #[tauri::command]
@@ -117,15 +107,25 @@ fn delete_item_rule(app: AppHandle, item: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn export_report(app: AppHandle, path: String, out_path: String) -> Result<(), String> {
-    write_ready_report(analyze_path(&app, &path)?, &out_path)
-}
-
-#[tauri::command]
 async fn fetch_groupware(app: AppHandle, month: Option<String>) -> Result<Analysis, GroupwareError> {
     let month = resolve_month(month).map_err(|message| GroupwareError::Failed { message })?;
     let data = groupware::fetch(&app, month).await?;
     analyze_groupware_data(&app, month, &data).map_err(|message| GroupwareError::Failed { message })
+}
+
+/// 휴가 현황을 조회합니다. `base_date`(YYYY-MM-DD)가 속한 휴가 연도이며, 생략하면 오늘입니다.
+#[tauri::command]
+async fn fetch_leave_status(
+    app: AppHandle,
+    base_date: Option<String>,
+) -> Result<LeaveStatus, GroupwareError> {
+    let base = match base_date {
+        None => Local::now().date_naive(),
+        Some(text) => NaiveDate::parse_from_str(&text, "%Y-%m-%d").map_err(|_| GroupwareError::Failed {
+            message: "기준일 형식이 올바르지 않습니다 (YYYY-MM-DD)".to_owned(),
+        })?,
+    };
+    groupware::fetch_leave_status(&app, base).await
 }
 
 #[tauri::command]
@@ -291,13 +291,12 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            analyze_file,
             set_item_rules,
             list_item_rules,
             delete_item_rule,
-            export_report,
             plan_today,
             fetch_groupware,
+            fetch_leave_status,
             open_groupware_login,
             export_groupware_report,
             save_groupware_credentials,

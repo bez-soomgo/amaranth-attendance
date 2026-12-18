@@ -7,7 +7,7 @@ use crate::attendance::{
     calc::analyze,
     model::{Analysis, DayKind, DayRow, ItemRule, RawRow, Report},
     rules::{norm, resolve},
-    time::{fmt_clock, parse_hm},
+    time::{fmt_clock, parse_hm, CORE_END_MIN},
     today::plan_today,
 };
 use chrono::{Datelike, Days, NaiveDate, Weekday};
@@ -74,6 +74,10 @@ pub struct MenuBarState {
     pub daily_target_min: Option<i32>,
     /// 월 부족분을 다 채우는 퇴근 시각(`today::plan_today`).
     pub month_leave_at: Option<String>,
+    /// `month_leave_at` 이 월 부족분이 아니라 코어 근무 종료(16:00) 하한 때문에 정해졌으면 true.
+    pub month_core_hold: bool,
+    /// 코어 근무(11–16시) 안내 한 줄. 지각 / 16:00까지 근무 / 없음.
+    pub core_notice: Option<String>,
     /// 오늘을 포함해 최근 14일(달력 기준).
     pub recent: Vec<RecentDay>,
     /// 미지정 근태 항목이 있어 계산할 수 없을 때 true. 이때 다른 필드는 모두 비어 있다.
@@ -297,6 +301,8 @@ fn needs_rules_state(unknown_items: Vec<String>) -> MenuBarState {
         remaining_work_days: None,
         daily_target_min: None,
         month_leave_at: None,
+        month_core_hold: false,
+        core_notice: None,
         recent: Vec::new(),
         needs_rules: true,
         error: Some(format!("미지정 근태 항목: {}", unknown_items.join(", "))),
@@ -367,7 +373,16 @@ pub fn build_state(
     let remaining_days = remaining_work_days(rows_this, custom, today);
     let daily_target = daily_target_min(month_diff_min, remaining_days);
 
-    let month_leave_at = arrival.and_then(|arrival_min| plan_today(&report_this.summary, arrival_min, bonus).leave_at);
+    let month_plan = arrival.map(|arrival_min| plan_today(&report_this.summary, arrival_min, bonus));
+    let month_leave_at = month_plan.as_ref().and_then(|plan| plan.leave_at.clone());
+    let month_core_hold = month_plan.as_ref().is_some_and(|plan| plan.core_hold);
+    let core_notice = match (&month_plan, arrival) {
+        (Some(plan), Some(_)) if plan.core_late => Some("11:00 이후 출근 — 코어 근무 지각".to_owned()),
+        (Some(plan), Some(_)) if !bonus && plan.already_met && now_min < CORE_END_MIN => {
+            Some("16:00까지 코어 근무".to_owned())
+        }
+        _ => None,
+    };
 
     let recent = build_recent(&report_this, &report_prev, today, now_min, arrival, bonus);
 
@@ -383,6 +398,8 @@ pub fn build_state(
         remaining_work_days: Some(remaining_days),
         daily_target_min: daily_target,
         month_leave_at,
+        month_core_hold,
+        core_notice,
         recent,
         needs_rules: false,
         error: None,
@@ -427,10 +444,12 @@ pub fn due_notifications(
     if enabled[2] && !already(NotifyKind::Month) {
         if let Some(month_min) = state.month_leave_at.as_deref().and_then(parse_hm) {
             if is_due(month_min, now_min) {
-                notifications.push((
-                    NotifyKind::Month,
-                    format!("이번 달 부족분을 다 채웠어요 ({})", fmt_clock(month_min)),
-                ));
+                let message = if state.month_core_hold {
+                    "코어 근무 종료(16:00) — 이번 달 부족분은 이미 채웠어요".to_owned()
+                } else {
+                    format!("이번 달 부족분을 다 채웠어요 ({})", fmt_clock(month_min))
+                };
+                notifications.push((NotifyKind::Month, message));
             }
         }
     }
@@ -469,6 +488,8 @@ mod tests {
             remaining_work_days: Some(1),
             daily_target_min: Some(480),
             month_leave_at: Some("19:30".to_owned()),
+            month_core_hold: false,
+            core_notice: None,
             recent: Vec::new(),
             needs_rules: false,
             error: None,
@@ -652,6 +673,64 @@ mod tests {
             notes,
             vec![(NotifyKind::Month, "이번 달 부족분을 다 채웠어요 (19:30)".to_owned())]
         );
+    }
+
+    #[test]
+    fn due_notifications_uses_core_text_when_month_time_is_the_core_floor() {
+        let mut state = sample_state();
+        state.month_leave_at = Some("16:00".to_owned());
+        state.month_core_hold = true;
+        let notes = due_notifications(&state, CORE_END_MIN, 10, [false, false, true], &[]);
+        assert_eq!(
+            notes,
+            vec![(
+                NotifyKind::Month,
+                "코어 근무 종료(16:00) — 이번 달 부족분은 이미 채웠어요".to_owned()
+            )]
+        );
+    }
+
+    fn met_rows(today: NaiveDate) -> Vec<RawRow> {
+        // 이번 달 과거 근무일 이틀(각 08:00~21:00, 휴게 후 12시간) → 월 목표를 이미 채움.
+        let day1 = today.pred_opt().unwrap();
+        let day2 = day1.pred_opt().unwrap();
+        vec![
+            raw(day1, "정상근무", "", Some(480), Some(1260)),
+            raw(day2, "정상근무", "", Some(480), Some(1260)),
+        ]
+    }
+
+    #[test]
+    fn month_leave_at_is_floored_to_core_end_and_notice_when_target_is_met() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        let rows = met_rows(today);
+        let state = build_state(&rows, &[], &BTreeMap::new(), today, 12 * 60, Some(9 * 60), false);
+        assert_eq!(state.month_leave_at.as_deref(), Some("16:00"));
+        assert!(state.month_core_hold);
+        assert_eq!(state.core_notice.as_deref(), Some("16:00까지 코어 근무"));
+        // 8시간 선은 그대로.
+        assert_eq!(state.leave_at.as_deref(), Some("18:00"));
+
+        let after = build_state(&rows, &[], &BTreeMap::new(), today, 16 * 60 + 5, Some(9 * 60), false);
+        assert_eq!(after.core_notice, None);
+
+        let bonus = build_state(&rows, &[], &BTreeMap::new(), today, 12 * 60, Some(9 * 60), true);
+        assert_eq!(bonus.month_leave_at, None);
+        assert!(!bonus.month_core_hold);
+        assert_eq!(bonus.core_notice, None);
+    }
+
+    #[test]
+    fn core_notice_flags_late_arrival_only_on_general_days() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        let late = build_state(&[], &[], &BTreeMap::new(), today, 12 * 60, Some(11 * 60 + 30), false);
+        assert_eq!(late.core_notice.as_deref(), Some("11:00 이후 출근 — 코어 근무 지각"));
+        let late_bonus = build_state(&[], &[], &BTreeMap::new(), today, 12 * 60, Some(11 * 60 + 30), true);
+        assert_eq!(late_bonus.core_notice, None);
+        let before = build_state(&[], &[], &BTreeMap::new(), today, 600, None, false);
+        assert_eq!(before.core_notice, None);
+        let on_time = build_state(&[], &[], &BTreeMap::new(), today, 12 * 60, Some(11 * 60), false);
+        assert_eq!(on_time.core_notice, None);
     }
 
     #[test]
