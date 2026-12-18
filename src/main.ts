@@ -32,6 +32,15 @@ interface DraftSettings {
   cardName: string;
   attendees: string[];
   perPerson: number;
+  selfDevTitle: string;
+}
+
+interface SelfDevRow {
+  name: string;
+  reason: string;
+  link: string;
+  /** 입력칸 글자 그대로(쉼표 허용). 숫자로 바꿀 때는 selfDevAmount 를 씁니다. */
+  amount: string;
 }
 
 interface DraftStatus {
@@ -56,7 +65,7 @@ let leaveBase: string | null = null;
 let report: Report | null = null;
 let unknownItems: string[] = [];
 let storedRules: Record<string, ItemRule> = {};
-let activeModal: "unknown" | "rules" | "credentials" | "draftChooser" | "leaveDraft" | "clubDraft" | null = null;
+let activeModal: "unknown" | "rules" | "credentials" | "draftChooser" | "leaveDraft" | "clubDraft" | "selfDevDraft" | null = null;
 let errorMessage = "";
 let successMessage = "";
 let loading = false;
@@ -65,7 +74,7 @@ let arrivalValue = "";
 let bonusChoice = false;
 let todayPlan: TodayPlan | null = null;
 let savedLoginId: string | null = null;
-let draftKind: "leave" | "club" | null = null;
+let draftKind: "leave" | "club" | "selfDev" | null = null;
 let draftPoll: number | null = null;
 let draftNotice: { tone: "info" | "success" | "error"; text: string } | null = null;
 const annualLeaveKinds: Array<{ value: LeaveKind; label: string }> = [
@@ -95,6 +104,17 @@ let clubForm = {
   attendees: [] as string[],
   perPerson: 30000,
   photoLink: "",
+  receipts: [] as string[],
+};
+
+const SELF_DEV_MAX_ITEMS = 10;
+const SELF_DEV_DEFAULT_TITLE = "자기계발비(교육/도서)";
+function emptySelfDevRow(): SelfDevRow {
+  return { name: "", reason: "", link: "", amount: "" };
+}
+let selfDevForm = {
+  title: SELF_DEV_DEFAULT_TITLE,
+  items: [emptySelfDevRow()],
   receipts: [] as string[],
 };
 
@@ -208,6 +228,46 @@ function clubPreviewText(): string {
   const link = clubForm.photoLink.trim();
   if (link) lines.push(`활동 사진 : ${link}`);
   return lines.join("\n");
+}
+
+/** 금액 입력칸 글자를 원 단위 정수로 바꿉니다. 비었거나 올바르지 않으면 0 입니다. */
+function selfDevAmount(text: string): number {
+  const value = Number(text.replace(/[,\s원]/g, ""));
+  return Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+}
+
+function selfDevTotal(): number {
+  return selfDevForm.items.reduce((total, item) => total + selfDevAmount(item.amount), 0);
+}
+
+function selfDevSumText(): string {
+  return `${selfDevTotal().toLocaleString("ko-KR")}원`;
+}
+
+/** 영수증 파일 선택 영역입니다. 동아리·자기계발비 모달이 함께 씁니다. */
+function receiptFieldset(receipts: string[], pickId: string, removeAttribute: string, hint: string): string {
+  return `<fieldset class="draft-fieldset">
+    <legend>영수증 파일 (${receipts.length}개, 선택)</legend>
+    ${receipts.length === 0 ? "" : `<ul class="receipt-list">${receipts.map((path, index) => `<li><span>${escapeHtml(fileName(path))}</span><button class="delete-rule" ${removeAttribute}="${index}" type="button">삭제</button></li>`).join("")}</ul>`}
+    <button class="secondary" id="${pickId}" type="button">영수증 파일 선택</button>
+    <p class="draft-hint receipt-hint">${escapeHtml(hint)}</p>
+  </fieldset>`;
+}
+
+function renderSelfDevRows(): string {
+  const only = selfDevForm.items.length === 1;
+  return selfDevForm.items.map((item, index) => `<fieldset class="draft-fieldset selfdev-item">
+    <legend>항목 ${index + 1}</legend>
+    <div class="draft-row">
+      <label>교육명·도서명<input data-selfdev-field="name" data-index="${index}" type="text" value="${escapeHtml(item.name)}" /></label>
+      <label>금액(원)<input data-selfdev-field="amount" data-index="${index}" type="text" inputmode="numeric" value="${escapeHtml(item.amount)}" placeholder="예: 27000" /></label>
+    </div>
+    <label>신청 사유 (선택)<textarea data-selfdev-field="reason" data-index="${index}" rows="2">${escapeHtml(item.reason)}</textarea></label>
+    <div class="selfdev-item-footer">
+      <label>교육 링크·도서 출판사 (선택)<input data-selfdev-field="link" data-index="${index}" type="text" value="${escapeHtml(item.link)}" /></label>
+      <button class="delete-rule" data-remove-selfdev-item="${index}" type="button" ${only ? "disabled" : ""}>항목 삭제</button>
+    </div>
+  </fieldset>`).join("");
 }
 
 function renderEmpty(): string {
@@ -520,10 +580,11 @@ function renderModal(): string {
     return `<div class="modal-backdrop"><section class="modal draft-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <h2 id="modal-title">기안 작성</h2>
       <div class="modal-content">
-        <p class="draft-hint">고른 값으로 그룹웨어 양식을 미리 채웁니다. 연차·반차·복지휴가는 입력값을 확인한 뒤 신청완료와 결재상신까지 자동으로 누르고, 뜨는 결재 작성 창에서 상신만 직접 누르면 됩니다. 동아리 활동 내역서는 상신(결재상신 포함)을 그룹웨어 창에서 직접 누르세요.</p>
+        <p class="draft-hint">고른 값으로 그룹웨어 양식을 미리 채웁니다. 연차·반차·복지휴가는 입력값을 확인한 뒤 신청완료와 결재상신까지 자동으로 누르고, 뜨는 결재 작성 창에서 상신만 직접 누르면 됩니다. 동아리 활동 내역서는 상신(결재상신 포함)을, 자기계발비는 보관·상신을 그룹웨어 창에서 직접 누르세요.</p>
         <div class="draft-choices">
           <button class="draft-choice" id="draft-choose-leave" type="button"><strong>연차·반차·복지휴가</strong><span>연차휴가신청서 · 복지휴가신청서</span></button>
           <button class="draft-choice" id="draft-choose-club" type="button"><strong>동아리 활동 내역서</strong><span>카드 내역·용도·내용 자동 입력</span></button>
+          <button class="draft-choice" id="draft-choose-selfdev" type="button"><strong>자기계발비(교육/도서)</strong><span>제목·항목·금액·합계 입력, 영수증 첨부</span></button>
         </div>
       </div>
       <div class="modal-actions"><button class="secondary" id="draft-cancel" type="button">닫기</button></div>
@@ -589,12 +650,7 @@ function renderModal(): string {
           ${attendees}
           <div class="attendee-add"><input id="club-attendee-input" type="text" placeholder="이름 입력 후 Enter" /><button class="secondary" id="club-attendee-add" type="button">추가</button></div>
         </fieldset>
-        <fieldset class="draft-fieldset">
-          <legend>영수증 파일 (${clubForm.receipts.length}개, 선택)</legend>
-          ${clubForm.receipts.length === 0 ? "" : `<ul class="receipt-list">${clubForm.receipts.map((path, index) => `<li><span>${escapeHtml(fileName(path))}</span><button class="delete-rule" data-remove-receipt="${index}" type="button">삭제</button></li>`).join("")}</ul>`}
-          <button class="secondary" id="club-receipts-pick" type="button">영수증 파일 선택</button>
-          <p class="draft-hint receipt-hint">jpg·png·gif·heic·pdf, 파일당 20MB·합계 50MB까지. 그룹웨어 창에서 결재상신을 누르면 뜨는 결재 작성 창에 앱이 첨부합니다(저장하지 않음).</p>
-        </fieldset>
+        ${receiptFieldset(clubForm.receipts, "club-receipts-pick", "data-remove-receipt", "jpg·png·gif·heic·pdf, 파일당 20MB·합계 50MB까지. 그룹웨어 창에서 결재상신을 누르면 뜨는 결재 작성 창에 앱이 첨부합니다(저장하지 않음).")}
         <label>활동 사진 링크 (선택, 저장하지 않음)<input id="club-photo-link" type="url" value="${escapeHtml(clubForm.photoLink)}" placeholder="Slack 메시지 링크 등" /></label>
         <div class="club-preview">
           <div class="club-preview-heading"><span>결재 본문에 붙여 넣을 문구</span><button class="secondary" id="club-copy" type="button">복사</button></div>
@@ -603,6 +659,23 @@ function renderModal(): string {
         <p class="draft-hint">제목 입력 → 카드사용내역에서 대상 월 카드 내역 전체 선택·확인 → 행마다 용도(복리후생비_동아리)·내용을 채웁니다. 카드 영수증 이미지는 카드 내역 확인 시 그룹웨어가 붙이고, 위에서 고른 영수증 파일은 결재 작성 창에 앱이 첨부합니다. 첨부 목록을 확인하세요. 활동 사진은 Slack 링크를 위 칸에 넣고 복사한 문구를 본문에 붙여 넣으세요.</p>
       </div>
       <div class="modal-actions"><button class="secondary" id="draft-back" type="button">뒤로</button><button class="primary" id="club-open" type="button">양식 열기</button></div>
+    </section></div>`;
+  }
+  if (activeModal === "selfDevDraft") {
+    const full = selfDevForm.items.length >= SELF_DEV_MAX_ITEMS;
+    return `<div class="modal-backdrop"><section class="modal draft-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <h2 id="modal-title">자기계발비(교육/도서)</h2>
+      <div class="modal-content draft-form">
+        <label>제목<input id="selfdev-title" type="text" value="${escapeHtml(selfDevForm.title)}" placeholder="${escapeHtml(SELF_DEV_DEFAULT_TITLE)}" /></label>
+        ${renderSelfDevRows()}
+        <div class="selfdev-footer">
+          <button class="secondary" id="selfdev-add" type="button" ${full ? "disabled" : ""}>항목 추가 (${selfDevForm.items.length}/${SELF_DEV_MAX_ITEMS})</button>
+          <strong class="selfdev-sum">합계 <span id="selfdev-sum">${escapeHtml(selfDevSumText())}</span></strong>
+        </div>
+        ${receiptFieldset(selfDevForm.receipts, "selfdev-receipts-pick", "data-remove-selfdev-receipt", "jpg·png·gif·heic·pdf, 파일당 20MB·합계 50MB까지. 앱이 결재 작성 창에 첨부합니다(저장하지 않음).")}
+        <p class="draft-hint">앱이 결재 작성 창을 열어 제목·항목·합계를 채우고 영수증을 첨부합니다. 보관·상신은 앱이 누르지 않으니, 내용과 첨부 목록을 확인한 뒤 직접 누르세요. 연간 예산은 앱이 확인하지 못하니 양식 안의 안내 링크로 먼저 확인하세요. 결재 작성 창을 바로 여는 방식은 아직 실제 화면으로 확인하지 못해, 열리지 않거나 칸을 찾지 못하면 멈춘 단계와 이유를 알려 줍니다.</p>
+      </div>
+      <div class="modal-actions"><button class="secondary" id="draft-back" type="button">뒤로</button><button class="primary" id="selfdev-open" type="button">양식 열기</button></div>
     </section></div>`;
   }
   return "";
@@ -949,6 +1022,7 @@ async function showDraftChooser(): Promise<void> {
       photoLink: clubForm.photoLink,
       receipts: clubForm.receipts,
     };
+    selfDevForm.title = settings.selfDevTitle || SELF_DEV_DEFAULT_TITLE;
     activeModal = "draftChooser";
     render();
   } catch (error) {
@@ -997,15 +1071,16 @@ async function copyClubPreview(): Promise<void> {
   if (button) button.textContent = "복사됨";
 }
 
-async function pickReceipts(): Promise<void> {
-  readClubFields();
+/** 영수증 파일을 골라 `receipts` 에 더합니다. 대화상자 전에 `syncFields` 로 입력값을 모달 상태에 옮겨 둡니다. */
+async function pickReceipts(receipts: string[], syncFields: () => void): Promise<void> {
+  syncFields();
   try {
     const selected = await open({
       multiple: true,
       filters: [{ name: "영수증", extensions: ["jpg", "jpeg", "png", "gif", "heic", "pdf"] }],
     });
     const paths = Array.isArray(selected) ? selected : typeof selected === "string" ? [selected] : [];
-    clubForm.receipts.push(...paths.filter((path) => !clubForm.receipts.includes(path)));
+    receipts.push(...paths.filter((path) => !receipts.includes(path)));
     render();
   } catch (error) {
     draftNotice = { tone: "error", text: errorText(error) };
@@ -1013,7 +1088,50 @@ async function pickReceipts(): Promise<void> {
   }
 }
 
+/** 화면의 자기계발비 입력칸 값을 모달 상태에 옮깁니다. */
+function readSelfDevFields(): void {
+  selfDevForm.title = document.querySelector<HTMLInputElement>("#selfdev-title")?.value ?? selfDevForm.title;
+  document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[data-selfdev-field]").forEach((input) => {
+    const item = selfDevForm.items[Number(input.dataset.index)];
+    const field = input.dataset.selfdevField as keyof SelfDevRow | undefined;
+    if (item && field) item[field] = input.value;
+  });
+}
+
+function updateSelfDevSum(): void {
+  readSelfDevFields();
+  const sum = document.querySelector<HTMLElement>("#selfdev-sum");
+  if (sum) sum.textContent = selfDevSumText();
+}
+
+async function openSelfDevDraft(): Promise<void> {
+  readSelfDevFields();
+  const problem = selfDevForm.items
+    .map((item, index) => {
+      if (!item.name.trim()) return `${index + 1}번째 항목의 교육명·도서명을 입력하세요.`;
+      if (selfDevAmount(item.amount) === 0) return `${index + 1}번째 항목의 금액을 입력하세요.`;
+      return "";
+    })
+    .find(Boolean);
+  if (problem) {
+    draftNotice = { tone: "error", text: problem };
+    render();
+    return;
+  }
+  await openDraft("selfDev", "open_self_dev_draft", {
+    title: selfDevForm.title,
+    items: selfDevForm.items.map((item) => ({
+      name: item.name,
+      reason: item.reason,
+      link: item.link,
+      amount: selfDevAmount(item.amount),
+    })),
+    receipts: selfDevForm.receipts,
+  });
+}
+
 function draftDoneText(): string {
+  if (draftKind === "selfDev") return "결재 작성 창에서 내용·첨부를 확인하고 상신(또는 보관)을 직접 누르세요.";
   return draftKind === "club"
     ? "그룹웨어 창에서 내용을 확인한 뒤 상신하세요. 카드 영수증 이미지는 카드 내역 확인 시 그룹웨어가 붙입니다. 첨부 목록을 확인하세요. 활동 사진은 복사한 문구로 본문에 링크를 붙여 넣으세요."
     : "결재 작성 창에서 내용을 확인하고 상신하세요.";
@@ -1062,7 +1180,7 @@ async function pollDraftStatus(): Promise<void> {
   }
 }
 
-async function openDraft(kind: "leave" | "club", command: string, request: unknown): Promise<void> {
+async function openDraft(kind: "leave" | "club" | "selfDev", command: string, request: unknown): Promise<void> {
   stopDraftPoll();
   try {
     await invoke(command, { request });
@@ -1176,6 +1294,7 @@ function bindDraftControls(): void {
   });
   document.querySelector("#draft-back")?.addEventListener("click", () => {
     if (activeModal === "clubDraft") readClubFields();
+    if (activeModal === "selfDevDraft") readSelfDevFields();
     activeModal = "draftChooser";
     render();
   });
@@ -1185,6 +1304,10 @@ function bindDraftControls(): void {
   });
   document.querySelector("#draft-choose-club")?.addEventListener("click", () => {
     activeModal = "clubDraft";
+    render();
+  });
+  document.querySelector("#draft-choose-selfdev")?.addEventListener("click", () => {
+    activeModal = "selfDevDraft";
     render();
   });
   document.querySelectorAll<HTMLInputElement>('input[name="leave-form-type"]').forEach((input) => {
@@ -1232,7 +1355,7 @@ function bindDraftControls(): void {
     });
   });
   document.querySelector("#club-copy")?.addEventListener("click", () => void copyClubPreview());
-  document.querySelector("#club-receipts-pick")?.addEventListener("click", () => void pickReceipts());
+  document.querySelector("#club-receipts-pick")?.addEventListener("click", () => void pickReceipts(clubForm.receipts, readClubFields));
   document.querySelectorAll<HTMLButtonElement>("[data-remove-receipt]").forEach((button) => {
     button.addEventListener("click", () => {
       readClubFields();
@@ -1241,6 +1364,34 @@ function bindDraftControls(): void {
     });
   });
   document.querySelector("#club-open")?.addEventListener("click", () => void openClubDraft());
+  bindSelfDevControls();
+}
+
+function bindSelfDevControls(): void {
+  document.querySelectorAll<HTMLElement>('[data-selfdev-field="amount"]').forEach((input) => {
+    input.addEventListener("input", updateSelfDevSum);
+  });
+  document.querySelector("#selfdev-add")?.addEventListener("click", () => {
+    readSelfDevFields();
+    if (selfDevForm.items.length < SELF_DEV_MAX_ITEMS) selfDevForm.items.push(emptySelfDevRow());
+    render();
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-remove-selfdev-item]").forEach((button) => {
+    button.addEventListener("click", () => {
+      readSelfDevFields();
+      if (selfDevForm.items.length > 1) selfDevForm.items.splice(Number(button.dataset.removeSelfdevItem), 1);
+      render();
+    });
+  });
+  document.querySelector("#selfdev-receipts-pick")?.addEventListener("click", () => void pickReceipts(selfDevForm.receipts, readSelfDevFields));
+  document.querySelectorAll<HTMLButtonElement>("[data-remove-selfdev-receipt]").forEach((button) => {
+    button.addEventListener("click", () => {
+      readSelfDevFields();
+      selfDevForm.receipts.splice(Number(button.dataset.removeSelfdevReceipt), 1);
+      render();
+    });
+  });
+  document.querySelector("#selfdev-open")?.addEventListener("click", () => void openSelfDevDraft());
 }
 
 render();

@@ -231,6 +231,43 @@ https://gwa.soomgo.com/#/HP/HPD0110/HPD0110?MicroModuleCode=eap&docWidth=1035&fo
 
 양식 1의 주의사항과 동일하다 — 근태구분 버튼도 자신의 fiber props 에 `value`+`labelText` 를 함께 가지고 있어, `labelText` 가 있는 fiber 는 건너뛰고 그 다음 조상(그룹)에서 선택값을 읽어야 한다.
 
+## 양식 4 — 자기계발비 (교육/도서)
+
+조사일 2026-12-18. 읽기 전용으로 조사했다(보관·상신 없음). 아래 「확인됨」은 라이브 그룹웨어 화면·저장된 문서(익명화 사본)에서 본 것이고, 「미확인」은 앱이 실제로 동작시켜 보지 못한 것이다.
+
+### 양식 정보
+
+- 결재 양식 `formId=180` 「자기계발비(교육/도서)」, `form_d_tp=1001`(확인됨). 지출결의(APB1020) 화면이 **아니다**.
+- 근태·지출 화면 없이 결재 작성 창(UBAP001)이 바로 열린다. 연차 신청완료 뒤 뜨는 결재 작성 창과 같은 창 유형이다(그 창에서 첨부 스크립트 `attach.js` 가 동작함은 확인됨).
+
+```
+https://gwa.soomgo.com/#/popup?formId=180&MicroModuleCode=eap&callComp=UBAP001&popupUUID=<uuid>
+```
+
+- **기안 창에 이 주소를 직접 불러오면 양식이 열리는지는 미확인.** 앱은 이것을 기본 경로로 구현했고(`draft.rs` `self_dev_path`, `popupUUID` 는 열 때마다 새 uuid), 열리지 않으면 「제목칸이나 본문 표를 찾지 못했습니다(주소·제목칸·표·iframe 수)」로 멈춘다. 다른 경로로 바꿔 시도하지 않는다.
+
+### 필드
+
+| 필드 | 선택자 | 입력 방식 | 비고 |
+|---|---|---|---|
+| 제목 | `div.docTitleBox input` | OBTTextField, 네이티브 setter + `input` 이벤트(`onChange → updateDraftData({doc_title})`) | 기본값 「자기계발비(교육/도서)」. 입력 뒤 값을 읽어 확인한다 |
+| 본문 | dzEditor 안 `table.detail-table` | — | `tbody` 에 항목 행 10개 + `tr.sum-row`. 편집기가 iframe 안에 있는지는 **미확인**이라 문서와 같은 출처 iframe 의 문서를 모두 찾는다 |
+| 교육명·도서명 | 행의 `input.detail-input[name^="item_name_"]` | 일반 input | 저장된 문서에는 `value="…"` 속성으로 들어 있다 |
+| 신청 사유 | 행의 `textarea.detail-textarea[name^="reason_"]` | 일반 textarea | 저장된 문서에는 본문 글자와 `value` 속성 양쪽에 들어 있다 |
+| 교육 링크·도서 출판사 | 행의 `input.detail-input[name^="link_publisher_"]` | 일반 input | `value` 속성 |
+| 금액 | 행의 `td[dze_format_separator=","] > p` | 입력칸이 아니라 편집 가능한 표 칸 | 저장된 문서에는 `<p>27,000</p>` 처럼 쉼표 서식 글자로 들어 있다 |
+| 합계 | `tr.sum-row` 의 `td[data-dze-formula]` (`=SUM(D2:D11)`) | 같은 표 칸 | 자동 계산 식이 걸린 칸 |
+
+- 6~10번째 행은 이름이 모두 `_5` 로 중복된다(확인됨). 그래서 이름이 아니라 `tbody` 안 **행 순서**로 고른다.
+- 편집기가 HTML 로 직렬화할 때 입력값이 남도록, input 은 값 대입과 함께 `setAttribute('value', …)`, textarea 는 `textContent` 와 `value` 속성을 함께 맞춘다(저장된 문서의 모양 근거, 실제 반영은 **미확인**).
+- 금액은 `27,000` 처럼 쉼표 서식 글자를 `<p>` 에 쓰고 `input` 이벤트를 보낸다. 합계는 편집기 재계산 API 가 보이면(`dze` 가 들어간 window 전역의 `recalc`·`calculate` 계열 함수) 부르고, 없으면 앱이 계산한 값을 직접 쓴다. 어느 쪽이었는지는 완료 안내에 붙는다. `dzEditorCall` 이 보여도 호출 방식을 몰라 부르지 않는다(**미확인**: 재계산 API 의 이름·호출 방식, `<p>` 글자 변경을 편집기가 알아채는지).
+- 위쪽 `div.topBtn` 의 `보관`(`fnAppDocSave("10")`)·`상신`(`div.topBtn.blueIco_check`)·삭제는 앱이 누르지 않는다. 채우기 스크립트에는 이 글자·클릭 호출이 없고 `draft.rs` 테스트가 검사한다.
+
+### 첨부·예산
+
+- 영수증은 채우기가 끝난 뒤 같은 창(기안 창 자체가 결재 작성 창)에 `attach.js` 로 넣는다(동아리와 같은 형식·크기 제한). 첨부 영역 `#uploadFile`·`.conBox` 가 이 양식에도 있는지는 **미확인**.
+- 연간 예산은 양식 안의 외부(Apps Script) 링크로 확인하며 API 가 없다. 앱은 확인하지 않는다.
+
 ## 휴가 현황 API
 
 「휴가 현황」 화면과 메뉴 바 잔여 연차가 쓰는 조회 API 두 개(`src-tauri/src/attendance/leave.rs`). 둘 다 `ORIGIN` 으로 POST 하며 기존 조회처럼 서명 헤더를 붙이고, 응답은 `resultCode`(0 이 성공)·`resultMsg`·`resultData` 형태다. 실제 그룹웨어 응답으로 확인했다.

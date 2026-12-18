@@ -154,6 +154,12 @@ footer { padding: 18px 2px 0; color: #8994a4; font-size: 11px; text-align: cente
 .receipt-hint { margin: 6px 0 0; }
 .attendee-add { display: flex; gap: 8px; }
 .attendee-add input { flex: 1; }
+.draft-form textarea { padding: 8px 10px; border: 1px solid #dbe2ec; border-radius: 7px; color: #29364b; background: white; font: inherit; resize: vertical; }
+.selfdev-item { padding: 12px; border: 1px solid #e3e8ef; border-radius: 9px; display: grid; gap: 10px; }
+.selfdev-item legend { padding: 0 6px; }
+.selfdev-item-footer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
+.selfdev-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.selfdev-sum { color: #263449; font-size: 15px; }
 .club-preview { padding: 12px; border-radius: 8px; background: #f2f6fd; }
 .club-preview-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; color: #4f5e74; font-size: 12px; font-weight: 700; }
 .club-preview-heading .secondary { padding: 5px 12px; font-size: 12px; }

@@ -10,6 +10,10 @@
 //! 창(새 창)의 최종 상신만 사용자가 직접 누릅니다. 동아리 활동 내역서는 상신·결재상신·임시저장·저장·삭제를
 //! 누르지 않으며, 사용자가 창에서 확인한 뒤 직접 누릅니다.
 //!
+//! 자기계발비(교육/도서)는 근태·지출 화면 없이 결재 작성 창(UBAP001)이 기안 창 자체로 열립니다. 제목과
+//! 항목 표(교육명·도서명, 사유, 링크·출판사, 금액)·합계를 채우고, 고른 영수증은 같은 창에 첨부합니다.
+//! 보관·상신은 누르지 않으며 사용자가 직접 누릅니다.
+//!
 //! 세션은 웹뷰 쿠키에 맡깁니다. 세션이 없어 로그인 화면으로 가면, 저장된 자격 증명이 있으면 기존
 //! 자동 로그인 스크립트를 넣고, 없으면 사용자가 창에서 로그인하기를 기다린 뒤 양식을 다시 엽니다.
 
@@ -45,9 +49,17 @@ const WELFARE_PATH: &str =
     "/#/HP/HPD0110/HPD0110?MicroModuleCode=eap&docWidth=1035&formDTp=HP_HPD0110_00101&formId=204";
 const CLUB_PATH: &str =
     "/#/HP/APB1020/APB1020?MicroModuleCode=eap&docWidth=1035&formDTp=APB1020_00001&formId=201";
+/// 자기계발비(교육/도서) 결재 양식 번호. 결재 작성 창(UBAP001)을 직접 엽니다.
+const SELF_DEV_FORM_ID: u32 = 180;
+pub const SELF_DEV_DEFAULT_TITLE: &str = "자기계발비(교육/도서)";
+/// 자기계발비 양식 표의 항목 행 수(1~10건).
+const SELF_DEV_MAX_ITEMS: usize = 10;
+/// 금액 한 건의 상한(원). 합계가 JS 정수 범위를 넘지 않도록 막습니다.
+const SELF_DEV_MAX_AMOUNT: u64 = 1_000_000_000_000;
 const DRAFT_COMMON_JS: &str = include_str!("scripts/draft-common.js");
 const LEAVE_JS: &str = include_str!("scripts/leave.js");
 const CLUB_JS: &str = include_str!("scripts/club.js");
+const SELF_DEV_JS: &str = include_str!("scripts/selfdev.js");
 const ATTACH_JS: &str = include_str!("scripts/attach.js");
 /// 영수증 파일 한 개의 최대 크기와 전체 최대 크기(바이트).
 const RECEIPT_MAX_FILE: u64 = 20 * 1024 * 1024;
@@ -79,6 +91,8 @@ pub struct DraftSettings {
     pub attendees: Vec<String>,
     /// 1인당 금액(원)
     pub per_person: u32,
+    /// 마지막으로 쓴 자기계발비 제목. 예전 `draft.json` 에는 없어 기본값으로 채웁니다.
+    pub self_dev_title: String,
 }
 
 impl Default for DraftSettings {
@@ -89,6 +103,7 @@ impl Default for DraftSettings {
             card_name: String::new(),
             attendees: Vec::new(),
             per_person: 30000,
+            self_dev_title: SELF_DEV_DEFAULT_TITLE.to_owned(),
         }
     }
 }
@@ -262,6 +277,148 @@ pub struct ClubRequest {
     /// 결재 작성 창에 첨부할 영수증 파일 경로. 저장하지 않습니다.
     #[serde(default)]
     pub receipts: Vec<String>,
+}
+
+/// 자기계발비 신청 항목 한 건(양식 표의 한 행).
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfDevItem {
+    /// 교육명·도서명
+    pub name: String,
+    /// 신청 사유
+    #[serde(default)]
+    pub reason: String,
+    /// 교육 링크·도서 출판사
+    #[serde(default)]
+    pub link: String,
+    /// 금액(원)
+    pub amount: u64,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfDevRequest {
+    /// 비워 두면 기본 제목(`자기계발비(교육/도서)`)을 씁니다.
+    #[serde(default)]
+    pub title: String,
+    pub items: Vec<SelfDevItem>,
+    /// 결재 작성 창에 첨부할 영수증 파일 경로. 저장하지 않습니다.
+    #[serde(default)]
+    pub receipts: Vec<String>,
+}
+
+/// 검사를 마치고 공백을 정리한 자기계발비 값입니다.
+#[derive(Debug, PartialEq, Eq)]
+struct SelfDevParts {
+    title: String,
+    items: Vec<SelfDevItem>,
+    sum: u64,
+}
+
+/// 금액에 천 단위 쉼표를 넣습니다(`27000` → `27,000`).
+pub fn format_amount(amount: u64) -> String {
+    let digits = amount.to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// 항목 금액의 합계. 넘치면 None 입니다.
+pub fn self_dev_sum(items: &[SelfDevItem]) -> Option<u64> {
+    items.iter().try_fold(0u64, |total, item| total.checked_add(item.amount))
+}
+
+/// 한 줄 입력칸에 들어가도록 줄바꿈·연속 공백을 한 칸으로 줄입니다.
+fn single_line(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+impl SelfDevParts {
+    fn parse(request: &SelfDevRequest) -> Result<Self, GroupwareError> {
+        let count = request.items.len();
+        if count == 0 {
+            return Err(failed("신청 항목을 1건 이상 입력하세요"));
+        }
+        if count > SELF_DEV_MAX_ITEMS {
+            return Err(failed(format!("신청 항목은 최대 {SELF_DEV_MAX_ITEMS}건까지 입력할 수 있습니다")));
+        }
+        let mut items = Vec::with_capacity(count);
+        for (index, item) in request.items.iter().enumerate() {
+            let number = index + 1;
+            let name = single_line(&item.name);
+            if name.is_empty() {
+                return Err(failed(format!("{number}번째 항목의 교육명·도서명을 입력하세요")));
+            }
+            if item.amount == 0 {
+                return Err(failed(format!("{number}번째 항목의 금액을 입력하세요")));
+            }
+            if item.amount > SELF_DEV_MAX_AMOUNT {
+                return Err(failed(format!("{number}번째 항목의 금액이 너무 큽니다")));
+            }
+            items.push(SelfDevItem {
+                name,
+                reason: item.reason.trim().to_owned(),
+                link: single_line(&item.link),
+                amount: item.amount,
+            });
+        }
+        let sum = self_dev_sum(&items).ok_or_else(|| failed("금액 합계가 너무 큽니다"))?;
+        let title = single_line(&request.title);
+        let title = if title.is_empty() { SELF_DEV_DEFAULT_TITLE.to_owned() } else { title };
+        Ok(Self { title, items, sum })
+    }
+}
+
+/// 자기계발비 결재 작성 창 주소. 같은 창 유형이 결재상신 뒤에도 열리는 UBAP001 입니다(직접 열림은 미확인).
+fn self_dev_path(popup_uuid: &str) -> String {
+    format!(
+        "/#/popup?formId={SELF_DEV_FORM_ID}&MicroModuleCode=eap&callComp=UBAP001&popupUUID={popup_uuid}"
+    )
+}
+
+fn self_dev_script_with(parts: &SelfDevParts) -> String {
+    let items: Vec<serde_json::Value> = parts
+        .items
+        .iter()
+        .map(|item| {
+            serde_json::json!({
+                "name": item.name,
+                "reason": item.reason,
+                "link": item.link,
+                "amountText": format_amount(item.amount),
+            })
+        })
+        .collect();
+    let params = serde_json::json!({
+        "title": parts.title,
+        "items": items,
+        "sumText": format_amount(parts.sum),
+    });
+    fill_script(&params, SELF_DEV_JS)
+}
+
+/// 검사를 거쳐 자기계발비 채우기 스크립트를 만듭니다(테스트용 편의 함수, 실제 열기는 `open_self_dev`).
+#[allow(dead_code)]
+pub fn self_dev_script(request: &SelfDevRequest) -> Result<String, GroupwareError> {
+    Ok(self_dev_script_with(&SelfDevParts::parse(request)?))
+}
+
+/// 자기계발비 채우기를 마친 뒤 사용자에게 보여 줄 안내입니다. `note` 는 스크립트가 남긴 참고 문구입니다.
+fn self_dev_done_message(note: &str, attached: usize) -> String {
+    let mut text = if attached > 0 {
+        format!("영수증 {attached}개를 첨부했습니다. 결재 작성 창에서 내용·첨부를 확인하고 상신(또는 보관)을 직접 누르세요")
+    } else {
+        "결재 작성 창에서 내용을 확인하고 상신(또는 보관)을 직접 누르세요".to_owned()
+    };
+    if !note.is_empty() {
+        text.push_str(&format!(" ({note})"));
+    }
+    text
 }
 
 /// 결재 작성 창에 넣을 영수증 한 개(파일 이름·MIME·base64 내용).
@@ -523,7 +680,7 @@ pub async fn open_leave(app: &AppHandle, request: LeaveRequest) -> Result<(), Gr
     settings.leave_reason = parts.reason.clone();
     save_settings(app, &settings)?;
     let script_fn: ScriptBuilder = Box::new(move |already_submitted| leave_script_with(&parts, already_submitted));
-    open_draft_window(app, path, script_fn, Vec::new()).await
+    open_draft_window(app, path, script_fn, Vec::new(), false).await
 }
 
 /// 동아리 활동 내역서를 채워 엽니다. 동아리명·카드 이름·참석자·1인당 금액은 기억해 둡니다.
@@ -543,7 +700,20 @@ pub async fn open_club(app: &AppHandle, request: ClubRequest) -> Result<(), Grou
     save_settings(app, &settings)?;
     // 동아리 기안은 신청완료 여부와 무관하게 항상 같은 스크립트를 씁니다.
     let script_fn: ScriptBuilder = Box::new(move |_already_submitted| script.clone());
-    open_draft_window(app, CLUB_PATH, script_fn, receipts).await
+    open_draft_window(app, CLUB_PATH, script_fn, receipts, false).await
+}
+
+/// 자기계발비(교육/도서) 결재 작성 창을 열어 제목·항목·합계를 채우고 영수증을 첨부합니다. 제목은 기억해 둡니다.
+pub async fn open_self_dev(app: &AppHandle, request: SelfDevRequest) -> Result<(), GroupwareError> {
+    let parts = SelfDevParts::parse(&request)?;
+    let receipts = read_receipts(&request.receipts)?;
+    let mut settings = load_settings(app)?;
+    settings.self_dev_title = parts.title.clone();
+    save_settings(app, &settings)?;
+    let script = self_dev_script_with(&parts);
+    let path = self_dev_path(&uuid::Uuid::new_v4().to_string());
+    let script_fn: ScriptBuilder = Box::new(move |_already_submitted| script.clone());
+    open_draft_window(app, &path, script_fn, receipts, true).await
 }
 
 fn groupware_host() -> Option<String> {
@@ -635,7 +805,7 @@ fn open_popup(app: &AppHandle, url: Url, features: NewWindowFeatures) -> NewWind
             let _ = window.eval(attach_script(&files));
             let app = attach_app.clone();
             let label = window.label().to_owned();
-            tauri::async_runtime::spawn(async move { watch_attach(app, id, label, count).await });
+            tauri::async_runtime::spawn(async move { watch_attach(app, id, label, count, None).await });
         })
         .on_new_window(move |url, features| open_popup(&handle, url, features))
         .build();
@@ -663,6 +833,7 @@ async fn open_draft_window(
     path: &str,
     script_fn: ScriptBuilder,
     receipts: Vec<ReceiptFile>,
+    main_is_editor: bool,
 ) -> Result<(), GroupwareError> {
     let id = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     LEAVE_SUBMITTED.store(false, Ordering::SeqCst);
@@ -699,7 +870,7 @@ async fn open_draft_window(
         return Err(failed(format!("기안 창을 열 수 없습니다: {error}")));
     }
     let app = app.clone();
-    tauri::async_runtime::spawn(async move { supervise(app, id, form_url, receipt_count).await });
+    tauri::async_runtime::spawn(async move { supervise(app, id, form_url, receipt_count, main_is_editor).await });
     Ok(())
 }
 
@@ -723,7 +894,10 @@ const PROBE_JS: &str =
     "(function(){try{return JSON.stringify({href:String(location.href),status:window.__amaranthDraftStatus||null})}catch(e){return ''}})()";
 
 /// 기안 창을 지켜보며 로그인 처리와 채우기 결과를 상태에 옮깁니다. 창이 닫히거나 끝나면 멈춥니다.
-async fn supervise(app: AppHandle, id: u64, form_url: Url, receipt_count: usize) {
+///
+/// `main_is_editor` 가 true 면(자기계발비) 기안 창 자체가 결재 작성 창이라, 채우기가 끝나면 같은 창에 바로
+/// 영수증을 첨부하고 사용자가 보관·상신을 누르기를 기다리지 않습니다.
+async fn supervise(app: AppHandle, id: u64, form_url: Url, receipt_count: usize, main_is_editor: bool) {
     let credentials = load_credentials(&app);
     let mut login_since: Option<Instant> = None;
     let mut auto_attempted = false;
@@ -785,6 +959,29 @@ async fn supervise(app: AppHandle, id: u64, form_url: Url, receipt_count: usize)
 
         if let Some(page) = probe.status {
             match page.state.as_str() {
+                "done" if main_is_editor => {
+                    let note = page.message.clone();
+                    let files = PENDING_RECEIPTS.lock().ok().and_then(|slot| {
+                        slot.as_ref().filter(|pending| pending.id == id).map(|pending| pending.files.clone())
+                    });
+                    match files.filter(|files| !files.is_empty()) {
+                        Some(files) => {
+                            let count = files.len();
+                            set_status(id, "filling", "영수증 첨부", "");
+                            let _ = window.eval(attach_script(&files));
+                            let app = app.clone();
+                            let label = WINDOW_LABEL.to_owned();
+                            tauri::async_runtime::spawn(async move {
+                                watch_attach(app, id, label, count, Some(note)).await
+                            });
+                        }
+                        None => {
+                            set_status(id, "done", &page.step, &self_dev_done_message(&note, 0));
+                        }
+                    }
+                    let _ = window.set_focus();
+                    return;
+                }
                 "done" if receipt_count > 0 => {
                     set_status(
                         id,
@@ -840,7 +1037,9 @@ async fn wait_for_editor(app: &AppHandle, id: u64) {
 }
 
 /// 결재 작성 창에서 첨부 스크립트 결과를 읽어 상태에 옮깁니다.
-async fn watch_attach(app: AppHandle, id: u64, label: String, count: usize) {
+///
+/// `self_dev_note` 가 있으면(자기계발비) 완료 안내에 보관·상신 안내와 이 참고 문구를 붙입니다.
+async fn watch_attach(app: AppHandle, id: u64, label: String, count: usize, self_dev_note: Option<String>) {
     set_status(id, "filling", "영수증 첨부", "");
     let started = Instant::now();
     loop {
@@ -859,7 +1058,10 @@ async fn watch_attach(app: AppHandle, id: u64, label: String, count: usize) {
         if let Some(page) = page {
             match page.state.as_str() {
                 "done" => {
-                    let message = format!("영수증 {count}개를 첨부했습니다. 확인 후 상신하세요");
+                    let message = match &self_dev_note {
+                        Some(note) => self_dev_done_message(note, count),
+                        None => format!("영수증 {count}개를 첨부했습니다. 확인 후 상신하세요"),
+                    };
                     set_status(id, "done", "영수증 첨부", &message);
                     return;
                 }
@@ -1108,6 +1310,133 @@ mod tests {
         let form: Url = format!("{ORIGIN}{CLUB_PATH}").parse().unwrap();
         assert!(is_approval_editor(&editor));
         assert!(!is_approval_editor(&form));
+    }
+
+    fn self_dev_item(name: &str, amount: u64) -> SelfDevItem {
+        SelfDevItem { name: name.to_owned(), reason: String::new(), link: String::new(), amount }
+    }
+
+    fn self_dev_request(items: Vec<SelfDevItem>) -> SelfDevRequest {
+        SelfDevRequest { title: String::new(), items, receipts: Vec::new() }
+    }
+
+    #[test]
+    fn format_amount_adds_thousand_separators() {
+        assert_eq!(format_amount(0), "0");
+        assert_eq!(format_amount(999), "999");
+        assert_eq!(format_amount(1000), "1,000");
+        assert_eq!(format_amount(27000), "27,000");
+        assert_eq!(format_amount(1_234_567), "1,234,567");
+        assert_eq!(format_amount(100_000_000), "100,000,000");
+    }
+
+    #[test]
+    fn self_dev_sum_adds_and_detects_overflow() {
+        assert_eq!(self_dev_sum(&[self_dev_item("a", 27000), self_dev_item("b", 13000)]), Some(40000));
+        assert_eq!(self_dev_sum(&[]), Some(0));
+        assert_eq!(self_dev_sum(&[self_dev_item("a", u64::MAX), self_dev_item("b", 1)]), None);
+    }
+
+    #[test]
+    fn self_dev_requires_between_one_and_ten_items() {
+        let error = SelfDevParts::parse(&self_dev_request(Vec::new())).unwrap_err();
+        assert!(error.message().contains("1건 이상"));
+        let ten: Vec<SelfDevItem> = (0..10).map(|index| self_dev_item(&format!("책{index}"), 1000)).collect();
+        assert!(SelfDevParts::parse(&self_dev_request(ten.clone())).is_ok());
+        let mut eleven = ten;
+        eleven.push(self_dev_item("책", 1000));
+        assert!(SelfDevParts::parse(&self_dev_request(eleven)).unwrap_err().message().contains("최대 10건"));
+    }
+
+    #[test]
+    fn self_dev_requires_name_and_amount_with_position_in_message() {
+        let blank_name = SelfDevParts::parse(&self_dev_request(vec![self_dev_item("책", 1000), self_dev_item("  \n ", 500)]))
+            .unwrap_err();
+        assert!(blank_name.message().contains("2번째 항목의 교육명·도서명"));
+        let zero = SelfDevParts::parse(&self_dev_request(vec![self_dev_item("책", 0)])).unwrap_err();
+        assert!(zero.message().contains("1번째 항목의 금액"));
+        let huge = SelfDevParts::parse(&self_dev_request(vec![self_dev_item("책", SELF_DEV_MAX_AMOUNT + 1)])).unwrap_err();
+        assert!(huge.message().contains("너무 큽니다"));
+    }
+
+    #[test]
+    fn self_dev_parse_normalizes_text_and_defaults_title() {
+        let parts = SelfDevParts::parse(&SelfDevRequest {
+            title: "   ".to_owned(),
+            items: vec![SelfDevItem {
+                name: "  러스트\n 프로그래밍  ".to_owned(),
+                reason: "  업무에 필요\n두 줄 ".to_owned(),
+                link: " https://example.com/a \n".to_owned(),
+                amount: 27000,
+            }],
+            receipts: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(parts.title, SELF_DEV_DEFAULT_TITLE);
+        assert_eq!(parts.items[0].name, "러스트 프로그래밍");
+        assert_eq!(parts.items[0].reason, "업무에 필요\n두 줄");
+        assert_eq!(parts.items[0].link, "https://example.com/a");
+        assert_eq!(parts.sum, 27000);
+    }
+
+    #[test]
+    fn self_dev_script_carries_formatted_amounts_and_sum() {
+        let script = self_dev_script(&SelfDevRequest {
+            title: "자기계발비 \"12월\"".to_owned(),
+            items: vec![
+                SelfDevItem { name: "책 </script>".to_owned(), reason: String::new(), link: String::new(), amount: 27000 },
+                self_dev_item("강의", 123_000),
+            ],
+            receipts: Vec::new(),
+        })
+        .unwrap();
+        assert!(script.contains(r#""amountText":"27,000""#));
+        assert!(script.contains(r#""amountText":"123,000""#));
+        assert!(script.contains(r#""sumText":"150,000""#));
+        assert!(script.contains(r#"자기계발비 \"12월\""#));
+    }
+
+    #[test]
+    fn self_dev_script_never_clicks_or_mentions_submit_words() {
+        // 제출·저장 계열 글자와 클릭·상단 버튼(topBtn) 선택이 스크립트 틀에 없어야 합니다(보관·상신 포함).
+        let script = self_dev_script(&self_dev_request(vec![self_dev_item("책", 1000)])).unwrap();
+        assert_no_submit_words(&script);
+        assert!(!script.contains(".click("), "자기계발비 스크립트가 클릭을 호출합니다");
+        assert!(!script.contains("topBtn"), "자기계발비 스크립트가 상단 버튼을 고르려 합니다");
+        assert!(!script.contains("buttonByText(document"), "자기계발비 스크립트가 버튼을 찾으려 합니다");
+        let attach = attach_script(&[ReceiptFile { name: "a.pdf".to_owned(), mime: "application/pdf", data: String::new() }]);
+        assert_no_submit_words(&attach);
+        assert!(!attach.contains(".click("));
+    }
+
+    #[test]
+    fn self_dev_path_opens_approval_editor_for_form_180() {
+        let path = self_dev_path("abc-123");
+        assert_eq!(
+            path,
+            "/#/popup?formId=180&MicroModuleCode=eap&callComp=UBAP001&popupUUID=abc-123"
+        );
+        let url: Url = format!("{ORIGIN}{path}").parse().unwrap();
+        assert!(is_approval_editor(&url));
+    }
+
+    #[test]
+    fn self_dev_done_message_mentions_user_action_and_note() {
+        let plain = self_dev_done_message("", 0);
+        assert!(plain.contains("상신(또는 보관)을 직접 누르세요"));
+        let attached = self_dev_done_message("합계를 직접 입력", 2);
+        assert!(attached.contains("영수증 2개"));
+        assert!(attached.ends_with("(합계를 직접 입력)"));
+    }
+
+    #[test]
+    fn draft_settings_load_old_json_without_self_dev_title() {
+        let old = r#"{"leaveReason":"개인","clubName":"커피","cardName":"","attendees":[],"perPerson":30000}"#;
+        let settings: DraftSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(settings.leave_reason, "개인");
+        assert_eq!(settings.self_dev_title, SELF_DEV_DEFAULT_TITLE);
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(json.contains(r#""selfDevTitle":"자기계발비(교육/도서)""#));
     }
 
     #[test]

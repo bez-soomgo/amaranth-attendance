@@ -186,6 +186,11 @@ async fn open_club_draft(app: AppHandle, request: draft::ClubRequest) -> Result<
 }
 
 #[tauri::command]
+async fn open_self_dev_draft(app: AppHandle, request: draft::SelfDevRequest) -> Result<(), String> {
+    draft::open_self_dev(&app, request).await.map_err(|error| error.message())
+}
+
+#[tauri::command]
 fn draft_status() -> draft::DraftStatus {
     draft::status()
 }
@@ -306,6 +311,7 @@ pub fn run() {
             set_draft_settings,
             open_leave_draft,
             open_club_draft,
+            open_self_dev_draft,
             draft_status,
             prefs::get_prefs,
             prefs::set_prefs,
